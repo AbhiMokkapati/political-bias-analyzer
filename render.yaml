@@ -11,5 +11,7 @@ services:
         sync: false
       - key: FRONTEND_URL
         sync: false
+      - key: INTERNAL_API_KEY
+        sync: false
       - key: PORT
         value: 10000

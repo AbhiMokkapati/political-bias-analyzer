@@ -6,29 +6,82 @@ import { TrendingUp, Newspaper, Activity, Target, RefreshCw, AlertCircle, Search
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001/api';
 
+// Bias (liberal/conservative) is a diverging pair with a neutral gray
+// midpoint; sentiment reuses the same neutral gray but its own good/serious
+// pair so it never visually collides with the bias colors when both charts
+// are on screen together.
 const COLORS = {
-  liberal: '#3b82f6',
-  conservative: '#ef4444',
-  neutral: '#9ca3af',
-  unknown: '#d1d5db',
-  positive: '#10b981',
-  negative: '#f59e0b'
+  liberal: '#2a78d6',
+  conservative: '#e34948',
+  neutral: '#898781',
+  unknown: '#c3c2b7',
+  positive: '#0ca30c',
+  negative: '#eb6834'
 };
+
+// Classifies a source's average bias score using the same thresholds
+// everywhere it's shown, so the dashboard never disagrees with itself.
+const LEAN_THRESHOLD = 0.2;
+function classifyLean(avgBias) {
+  if (avgBias > LEAN_THRESHOLD) return { label: 'Liberal', color: COLORS.liberal };
+  if (avgBias < -LEAN_THRESHOLD) return { label: 'Conservative', color: COLORS.conservative };
+  return { label: 'Neutral', color: COLORS.neutral };
+}
 
 // StatCard component moved outside Dashboard
 const StatCard = ({ title, value, icon: Icon, color }) => (
-  <div className="bg-white rounded-lg shadow p-6">
+  <div className="bg-white rounded-xl shadow-sm ring-1 ring-gray-900/5 p-6">
     <div className="flex items-center justify-between">
       <div>
-        <p className="text-sm text-gray-600 mb-1">{title}</p>
-        <p className="text-2xl font-bold text-gray-900">{value}</p>
+        <p className="text-sm text-gray-500 mb-1">{title}</p>
+        <p className="text-2xl font-bold text-gray-900 tabular-nums">{value}</p>
       </div>
-      <div className="p-3 rounded-full" style={{ backgroundColor: `${color}20` }}>
+      <div className="p-3 rounded-full" style={{ backgroundColor: `${color}1a` }}>
         <Icon className="w-6 h-6" style={{ color }} />
       </div>
     </div>
   </div>
 );
+
+// Headline diverging bar: net share of liberal vs. conservative articles,
+// with neutral/unknown shown as the unfilled remainder. This is the single
+// number readers of a bias tracker actually want at a glance.
+const LeanBar = ({ biasBreakdown }) => {
+  const liberal = biasBreakdown?.liberal || 0;
+  const conservative = biasBreakdown?.conservative || 0;
+  const neutral = biasBreakdown?.neutral || 0;
+  const unknown = biasBreakdown?.unknown || 0;
+  const total = liberal + conservative + neutral + unknown;
+
+  if (total === 0) return null;
+
+  const liberalPct = (liberal / total) * 100;
+  const conservativePct = (conservative / total) * 100;
+  const otherPct = 100 - liberalPct - conservativePct;
+
+  return (
+    <div className="bg-white rounded-xl shadow-sm ring-1 ring-gray-900/5 p-6 mb-8">
+      <div className="flex items-center justify-between mb-3">
+        <h2 className="text-sm font-semibold text-gray-500 uppercase tracking-wide">Overall Lean</h2>
+        <div className="flex items-center gap-4 text-sm">
+          <span className="flex items-center gap-1.5 font-medium" style={{ color: COLORS.liberal }}>
+            <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: COLORS.liberal }} />
+            Liberal {liberalPct.toFixed(0)}%
+          </span>
+          <span className="flex items-center gap-1.5 font-medium" style={{ color: COLORS.conservative }}>
+            <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: COLORS.conservative }} />
+            Conservative {conservativePct.toFixed(0)}%
+          </span>
+        </div>
+      </div>
+      <div className="flex h-3 rounded-full overflow-hidden bg-gray-100">
+        <div style={{ width: `${liberalPct}%`, backgroundColor: COLORS.liberal }} />
+        <div style={{ width: `${otherPct}%`, backgroundColor: COLORS.unknown }} />
+        <div style={{ width: `${conservativePct}%`, backgroundColor: COLORS.conservative }} />
+      </div>
+    </div>
+  );
+};
 
 const ARTICLES_PER_PAGE = 10;
 
@@ -176,27 +229,32 @@ const Dashboard = () => {
 
   return (
     <div className="min-h-screen bg-gray-50">
-      <header className="bg-white shadow-sm">
+      <header className="bg-white border-b border-gray-200">
         <div className="max-w-7xl mx-auto px-4 py-6">
-          <div className="flex items-center justify-between">
-            <div>
-              <h1 className="text-3xl font-bold text-gray-900">Political Bias Analysis</h1>
-              <p className="text-gray-600 mt-1">Real-time sentiment and bias tracking</p>
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 rounded-xl bg-gray-900">
+                <Activity className="w-6 h-6 text-white" />
+              </div>
+              <div>
+                <h1 className="text-2xl font-bold text-gray-900 tracking-tight">Political Bias Analysis</h1>
+                <p className="text-sm text-gray-500 mt-0.5">Automated sentiment and bias tracking across news sources</p>
+              </div>
             </div>
             <div className="flex gap-3">
-              <select 
+              <select
                 value={dateRange}
                 onChange={(e) => setDateRange(e.target.value)}
-                className="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                className="px-4 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-gray-900 focus:border-transparent"
               >
                 <option value="1">Last 24 Hours</option>
                 <option value="7">Last 7 Days</option>
                 <option value="30">Last 30 Days</option>
               </select>
-              <button 
+              <button
                 onClick={handleRefresh}
                 disabled={refreshing}
-                className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition flex items-center gap-2 disabled:opacity-50"
+                className="px-4 py-2 bg-gray-900 text-white rounded-lg text-sm font-medium hover:bg-gray-800 transition flex items-center gap-2 disabled:opacity-50"
               >
                 <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
                 {refreshing ? 'Refreshing...' : 'Refresh'}
@@ -207,36 +265,38 @@ const Dashboard = () => {
       </header>
 
       <main className="max-w-7xl mx-auto px-4 py-8">
+        <LeanBar biasBreakdown={stats.biasBreakdown} />
+
         <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
-          <StatCard 
-            title="Total Articles" 
-            value={stats.totalArticles?.toLocaleString() || '0'} 
+          <StatCard
+            title="Total Articles"
+            value={stats.totalArticles?.toLocaleString() || '0'}
             icon={Newspaper}
-            color="#3b82f6"
+            color="#0b0b0b"
           />
-          <StatCard 
-            title="Avg Bias Score" 
-            value={stats.avgBiasScore?.toFixed(2) || '0.00'} 
+          <StatCard
+            title="Avg Bias Strength"
+            value={stats.avgBiasScore?.toFixed(2) || '0.00'}
             icon={Target}
-            color="#8b5cf6"
+            color="#4a3aa7"
           />
-          <StatCard 
-            title="Liberal Leaning" 
-            value={stats.biasBreakdown?.liberal || 0} 
+          <StatCard
+            title="Liberal Leaning"
+            value={stats.biasBreakdown?.liberal || 0}
             icon={TrendingUp}
-            color="#3b82f6"
+            color={COLORS.liberal}
           />
-          <StatCard 
-            title="Conservative Leaning" 
-            value={stats.biasBreakdown?.conservative || 0} 
+          <StatCard
+            title="Conservative Leaning"
+            value={stats.biasBreakdown?.conservative || 0}
             icon={TrendingUp}
-            color="#ef4444"
+            color={COLORS.conservative}
           />
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
-          <div className="bg-white rounded-lg shadow p-6">
-            <h2 className="text-xl font-bold text-gray-900 mb-4">Bias Distribution</h2>
+          <div className="bg-white rounded-xl shadow-sm ring-1 ring-gray-900/5 p-6">
+            <h2 className="text-base font-semibold text-gray-900 mb-4">Bias Distribution</h2>
             {stats.biasBreakdown && (
               <ResponsiveContainer width="100%" height={300}>
                 <PieChart>
@@ -252,7 +312,6 @@ const Dashboard = () => {
                     labelLine={false}
                     label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
                     outerRadius={100}
-                    fill="#8884d8"
                     dataKey="value"
                   >
                     <Cell fill={COLORS.liberal} />
@@ -260,14 +319,15 @@ const Dashboard = () => {
                     <Cell fill={COLORS.neutral} />
                     <Cell fill={COLORS.unknown} />
                   </Pie>
+                  <Legend />
                   <Tooltip />
                 </PieChart>
               </ResponsiveContainer>
             )}
           </div>
 
-          <div className="bg-white rounded-lg shadow p-6">
-            <h2 className="text-xl font-bold text-gray-900 mb-4">Sentiment Analysis</h2>
+          <div className="bg-white rounded-xl shadow-sm ring-1 ring-gray-900/5 p-6">
+            <h2 className="text-base font-semibold text-gray-900 mb-4">Sentiment Analysis</h2>
             {stats.sentimentBreakdown && (
               <ResponsiveContainer width="100%" height={300}>
                 <BarChart
@@ -277,11 +337,15 @@ const Dashboard = () => {
                     { sentiment: 'Neutral', count: stats.sentimentBreakdown.neutral }
                   ]}
                 >
-                  <CartesianGrid strokeDasharray="3 3" />
-                  <XAxis dataKey="sentiment" />
-                  <YAxis />
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e1e0d9" vertical={false} />
+                  <XAxis dataKey="sentiment" tickLine={false} axisLine={{ stroke: '#c3c2b7' }} />
+                  <YAxis tickLine={false} axisLine={{ stroke: '#c3c2b7' }} allowDecimals={false} />
                   <Tooltip />
-                  <Bar dataKey="count" fill="#3b82f6" />
+                  <Bar dataKey="count" radius={[4, 4, 0, 0]}>
+                    <Cell fill={COLORS.positive} />
+                    <Cell fill={COLORS.negative} />
+                    <Cell fill={COLORS.neutral} />
+                  </Bar>
                 </BarChart>
               </ResponsiveContainer>
             )}
@@ -289,26 +353,26 @@ const Dashboard = () => {
         </div>
 
         {stats.timeline && stats.timeline.length > 0 && (
-          <div className="bg-white rounded-lg shadow p-6 mb-8">
-            <h2 className="text-xl font-bold text-gray-900 mb-4">Bias Trend Over Time</h2>
+          <div className="bg-white rounded-xl shadow-sm ring-1 ring-gray-900/5 p-6 mb-8">
+            <h2 className="text-base font-semibold text-gray-900 mb-4">Bias Trend Over Time</h2>
             <ResponsiveContainer width="100%" height={300}>
               <LineChart data={stats.timeline}>
-                <CartesianGrid strokeDasharray="3 3" />
-                <XAxis dataKey="date" />
-                <YAxis />
+                <CartesianGrid strokeDasharray="3 3" stroke="#e1e0d9" vertical={false} />
+                <XAxis dataKey="date" tickLine={false} axisLine={{ stroke: '#c3c2b7' }} />
+                <YAxis tickLine={false} axisLine={{ stroke: '#c3c2b7' }} allowDecimals={false} />
                 <Tooltip />
                 <Legend />
-                <Line type="monotone" dataKey="liberal" stroke={COLORS.liberal} strokeWidth={2} />
-                <Line type="monotone" dataKey="conservative" stroke={COLORS.conservative} strokeWidth={2} />
-                <Line type="monotone" dataKey="neutral" stroke={COLORS.neutral} strokeWidth={2} />
+                <Line type="monotone" dataKey="liberal" stroke={COLORS.liberal} strokeWidth={2} dot={false} />
+                <Line type="monotone" dataKey="conservative" stroke={COLORS.conservative} strokeWidth={2} dot={false} />
+                <Line type="monotone" dataKey="neutral" stroke={COLORS.neutral} strokeWidth={2} dot={false} />
               </LineChart>
             </ResponsiveContainer>
           </div>
         )}
 
         {stats.sourceBreakdown && stats.sourceBreakdown.length > 0 && (
-          <div className="bg-white rounded-lg shadow p-6 mb-8">
-            <h2 className="text-xl font-bold text-gray-900 mb-4">Source Breakdown</h2>
+          <div className="bg-white rounded-xl shadow-sm ring-1 ring-gray-900/5 p-6 mb-8">
+            <h2 className="text-base font-semibold text-gray-900 mb-4">Source Breakdown</h2>
             <div className="overflow-x-auto">
               <table className="w-full">
                 <thead className="bg-gray-50">
@@ -320,31 +384,33 @@ const Dashboard = () => {
                   </tr>
                 </thead>
                 <tbody className="bg-white divide-y divide-gray-200">
-                  {stats.sourceBreakdown.map((source, idx) => (
-                    <tr key={idx} className="hover:bg-gray-50">
-                      <td className="px-6 py-4 text-sm font-medium text-gray-900">{source.source}</td>
-                      <td className="px-6 py-4 text-sm text-gray-500">{source.count}</td>
-                      <td className="px-6 py-4 text-sm text-gray-500">{source.avgBias.toFixed(2)}</td>
-                      <td className="px-6 py-4">
-                        <span className={`px-2 py-1 text-xs rounded-full ${
-                          source.avgBias > 0.2 ? 'bg-blue-100 text-blue-800' :
-                          source.avgBias < -0.2 ? 'bg-red-100 text-red-800' :
-                          'bg-gray-100 text-gray-800'
-                        }`}>
-                          {source.avgBias > 0.2 ? 'Liberal' : source.avgBias < -0.2 ? 'Conservative' : 'Neutral'}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
+                  {stats.sourceBreakdown.map((source, idx) => {
+                    const lean = classifyLean(source.avgBias);
+                    return (
+                      <tr key={idx} className="hover:bg-gray-50">
+                        <td className="px-6 py-4 text-sm font-medium text-gray-900">{source.source}</td>
+                        <td className="px-6 py-4 text-sm text-gray-500 tabular-nums">{source.count}</td>
+                        <td className="px-6 py-4 text-sm text-gray-500 tabular-nums">{source.avgBias.toFixed(2)}</td>
+                        <td className="px-6 py-4">
+                          <span
+                            className="px-2 py-1 text-xs font-medium rounded-full"
+                            style={{ backgroundColor: `${lean.color}1a`, color: lean.color }}
+                          >
+                            {lean.label}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           </div>
         )}
 
-        <div className="bg-white rounded-lg shadow p-6">
+        <div className="bg-white rounded-xl shadow-sm ring-1 ring-gray-900/5 p-6">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-4">
-            <h2 className="text-xl font-bold text-gray-900">Articles</h2>
+            <h2 className="text-base font-semibold text-gray-900">Articles</h2>
 
             <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
               <div className="relative">

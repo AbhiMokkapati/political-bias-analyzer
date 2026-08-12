@@ -493,8 +493,15 @@ class PoliticalBiasAnalyzer:
         word_count = len(text.split())
         density_factor = max(word_count, 200) / 200
 
-        raw_liberal_score = bias_scores['liberal_positive'] - bias_scores['conservative_negative']
-        raw_conservative_score = bias_scores['conservative_positive'] - bias_scores['liberal_negative']
+        # `liberal_negative`/`conservative_negative` are attack-language patterns
+        # (e.g. "GOP blocks", "radical left") - language a liberal-leaning source
+        # uses to criticize conservatives, and vice versa. That's evidence FOR the
+        # attacking side's lean, so it's added to that side's score. (Previously
+        # this subtracted from the *opposite* side instead, which let clearly
+        # partisan attack rhetoric drag both scores negative and fall through to
+        # the "neutral" branches below instead of being classified.)
+        raw_liberal_score = bias_scores['liberal_positive'] + bias_scores['liberal_negative']
+        raw_conservative_score = bias_scores['conservative_positive'] + bias_scores['conservative_negative']
 
         liberal_score = raw_liberal_score / density_factor
         conservative_score = raw_conservative_score / density_factor
@@ -531,12 +538,8 @@ class PoliticalBiasAnalyzer:
             bias_direction = 'conservative'
             margin = conservative_score - liberal_score
             bias_strength = min(0.3 + (margin * 0.15), 1.0)
-        elif liberal_score < 0 and conservative_score < 0:
-            # Both negative (cancelled out by opposing indicators)
-            bias_direction = 'neutral'
-            bias_strength = 0.3
         else:
-            # Equal scores or ambiguous
+            # Equal scores (including both zero after the neutral-weight branches above)
             bias_direction = 'neutral'
             bias_strength = 0.5
         
@@ -604,18 +607,22 @@ class BackendSync:
     """
     Syncs analyzed articles to the backend API
     """
-    def __init__(self, backend_url: str = "http://localhost:3001"):
+    def __init__(self, backend_url: str = "http://localhost:3001", api_key: Optional[str] = None):
         self.backend_url = (backend_url or "http://localhost:3001").strip().rstrip('/')
-    
+        self.api_key = api_key
+
     def send_article(self, article_data: Dict) -> bool:
         """
         Send analyzed article to backend
         """
         try:
+            headers = {'Content-Type': 'application/json'}
+            if self.api_key:
+                headers['x-api-key'] = self.api_key
             response = requests.post(
                 f"{self.backend_url}/api/articles/analyzed",
                 json=article_data,
-                headers={'Content-Type': 'application/json'}
+                headers=headers
             )
             
             if response.status_code == 201:
@@ -654,6 +661,7 @@ def main():
     GUARDIAN_API_KEY = os.getenv('GUARDIAN_API_KEY')
     NYT_MONTHS_BACK = int(os.getenv('NYT_MONTHS_BACK', '0'))
     BACKEND_URL = os.getenv('BACKEND_URL', 'http://localhost:3001').strip().rstrip('/')
+    INTERNAL_API_KEY = os.getenv('INTERNAL_API_KEY')
 
     if not GNEWS_API_KEY and not NYT_API_KEY and not GUARDIAN_API_KEY:
         print("❌ ERROR: no news source API keys found in environment variables!")
@@ -754,7 +762,7 @@ def main():
         analyzed_articles.append(analyzed)
 
     print(f"\n[4/5] Syncing to backend at {BACKEND_URL}...")
-    backend = BackendSync(BACKEND_URL)
+    backend = BackendSync(BACKEND_URL, api_key=INTERNAL_API_KEY)
     
     success_count = 0
     for article in analyzed_articles:
