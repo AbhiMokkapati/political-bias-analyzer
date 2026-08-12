@@ -605,7 +605,7 @@ class BackendSync:
     Syncs analyzed articles to the backend API
     """
     def __init__(self, backend_url: str = "http://localhost:3001"):
-        self.backend_url = backend_url
+        self.backend_url = (backend_url or "http://localhost:3001").strip().rstrip('/')
     
     def send_article(self, article_data: Dict) -> bool:
         """
@@ -653,7 +653,7 @@ def main():
     NYT_API_KEY = os.getenv('NYT_API_KEY')
     GUARDIAN_API_KEY = os.getenv('GUARDIAN_API_KEY')
     NYT_MONTHS_BACK = int(os.getenv('NYT_MONTHS_BACK', '0'))
-    BACKEND_URL = os.getenv('BACKEND_URL', 'http://localhost:3001')
+    BACKEND_URL = os.getenv('BACKEND_URL', 'http://localhost:3001').strip().rstrip('/')
 
     if not GNEWS_API_KEY and not NYT_API_KEY and not GUARDIAN_API_KEY:
         print("❌ ERROR: no news source API keys found in environment variables!")
@@ -753,7 +753,7 @@ def main():
         analyzed = analyzer.analyze_article(article)
         analyzed_articles.append(analyzed)
 
-    print("\n[4/5] Syncing to backend...")
+    print(f"\n[4/5] Syncing to backend at {BACKEND_URL}...")
     backend = BackendSync(BACKEND_URL)
     
     success_count = 0
