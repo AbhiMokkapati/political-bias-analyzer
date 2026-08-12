@@ -11,7 +11,24 @@ require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 const app = express();
 
 // Middleware
-app.use(cors());
+// FRONTEND_URL is a comma-separated allow-list (e.g. your Vercel deployment
+// URL). Falls back to common local dev ports when unset.
+const allowedOrigins = (process.env.FRONTEND_URL || 'http://localhost:3000,http://localhost:5173')
+  .split(',')
+  .map(o => o.trim())
+  .filter(Boolean);
+
+app.use(cors({
+  origin: (origin, callback) => {
+    // Allow non-browser requests (curl, server-to-server, the analyzer) which
+    // don't send an Origin header at all.
+    if (!origin || allowedOrigins.includes(origin)) {
+      callback(null, true);
+    } else {
+      callback(new Error(`Origin ${origin} not allowed by CORS`));
+    }
+  }
+}));
 app.use(express.json());
 
 // MongoDB Connection
@@ -471,6 +488,15 @@ app.get('/api/health', (req, res) => {
     status: 'healthy',
     mongodb: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected'
   });
+});
+
+// CORS rejections land here instead of falling through to Express's default
+// error handler (which would respond 500 with a stack trace).
+app.use((err, req, res, next) => {
+  if (err && err.message && err.message.includes('not allowed by CORS')) {
+    return res.status(403).json({ success: false, error: 'Origin not allowed' });
+  }
+  next(err);
 });
 
 // Start server

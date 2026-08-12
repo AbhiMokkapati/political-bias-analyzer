@@ -14,12 +14,17 @@ Fetches political news from GNews, The Guardian, and the NYT Archive API, scores
 │   └── scripts/start-local-mongo.js   # disposable local Mongo for dev
 ├── App.jsx, main.jsx,  # React/Vite frontend dashboard (repo root)
 ├── index.html, vite.config.js, ...
-└── .env                # shared config for all three (see below)
+├── scripts/launch.js   # one-shot local orchestrator (npm run launch)
+├── .github/workflows/  # scheduled analyzer run (production)
+├── vercel.json          # frontend deploy config
+├── render.yaml          # backend deploy config
+├── .env.example         # template - copy to .env
+└── .env                 # shared config for all three (gitignored)
 ```
 
 ## Setup
 
-1. Copy your API keys into the root `.env` (see comments in the file for where to get free keys for GNews, NYT, and Guardian).
+1. Copy `.env.example` to `.env` and fill in your API keys (see comments in the file for where to get free keys for GNews, NYT, and Guardian).
 2. Install each piece's dependencies:
    ```bash
    npm install                 # frontend (repo root)
@@ -27,19 +32,30 @@ Fetches political news from GNews, The Guardian, and the NYT Archive API, scores
    pip install -r analyzer/requirements.txt   # analyzer
    ```
 
-## Running
+## Running locally
+
+The easiest way is the one-shot launcher, which starts a disposable local Mongo, the backend, seeds fresh data via the analyzer, and starts the frontend:
 
 ```bash
-# 1. MongoDB (use a real MongoDB/Atlas URI in .env for anything persistent;
-#    this spins up a throwaway local instance for dev/testing)
-node backend/scripts/start-local-mongo.js
-
-# 2. Backend API
-node backend/server.js
-
-# 3. Frontend dashboard
-npm run dev
-
-# 4. Fetch + analyze articles (run whenever you want fresh data)
-python analyzer/analyzer.py
+npm run launch          # full run, seeds fresh data
+npm run launch:fast     # skip the analyzer, reuse whatever data already exists
 ```
+
+Or run each piece by hand:
+
+```bash
+node backend/scripts/start-local-mongo.js   # throwaway local Mongo (dev only)
+node backend/server.js                      # backend API
+npm run dev                                 # frontend dashboard
+python analyzer/analyzer.py                 # fetch + analyze articles
+```
+
+## Deploying
+
+Recommended stack: **MongoDB Atlas** (free tier) for the database, **Vercel** for the frontend, **Render** for the backend, and a **GitHub Actions cron job** to refresh data on a schedule (the analyzer is too heavy/slow for Vercel's serverless functions). Config files for all four are already in the repo (`render.yaml`, `vercel.json`, `.github/workflows/run-analyzer.yml`) - what's left is account-side setup:
+
+1. **MongoDB Atlas**: create a free cluster at [mongodb.com/cloud/atlas](https://www.mongodb.com/cloud/atlas), create a database user, allow network access from anywhere (0.0.0.0/0, since Render's IPs aren't static on the free tier), and copy the connection string.
+2. **Render**: create a new Blueprint from this repo (Render auto-detects `render.yaml`). When prompted, set `MONGODB_URI` (from step 1) and `FRONTEND_URL` (your Vercel URL from step 3, can add after) as env vars. Note the resulting backend URL.
+3. **Vercel**: import this repo as a project (it auto-detects `vercel.json`). Set the env var `VITE_API_URL` to `https://<your-render-url>/api`.
+4. Go back to Render and set `FRONTEND_URL` to your Vercel URL, so the backend's CORS allow-list accepts it.
+5. **GitHub Actions**: in the repo's Settings → Secrets and variables → Actions, add `GNEWS_API_KEY`, `NYT_API_KEY`, `GUARDIAN_API_KEY`, `MONGODB_URI` (step 1), and `BACKEND_URL` (step 2, no trailing `/api`). The `run-analyzer` workflow will then refresh data every 6 hours automatically (or trigger it manually from the Actions tab).
