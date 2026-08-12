@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+
+# TODO: update to your real deployed domain once launched
+Sitemap: https://REPLACE-WITH-YOUR-DEPLOYED-DOMAIN.example/sitemap.xml

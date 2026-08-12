@@ -32,9 +32,25 @@ app.use(cors({
 app.use(express.json());
 
 // MongoDB Connection
-mongoose.connect(process.env.MONGODB_URI || 'mongodb://localhost:27017/bias-analysis')
-  .then(() => console.log('✅ MongoDB connected successfully'))
-  .catch(err => console.error('❌ MongoDB connection error:', err.message));
+// A single failed connect() attempt (e.g. an Atlas IP whitelist change that
+// hasn't propagated yet) otherwise leaves the app permanently disconnected
+// until it's manually restarted - retry with backoff instead.
+const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://localhost:27017/bias-analysis';
+
+function connectToMongo(retryDelayMs = 5000) {
+  mongoose.connect(MONGODB_URI)
+    .then(() => console.log('✅ MongoDB connected successfully'))
+    .catch(err => {
+      console.error(`❌ MongoDB connection error: ${err.message} - retrying in ${retryDelayMs / 1000}s`);
+      setTimeout(() => connectToMongo(Math.min(retryDelayMs * 2, 60000)), retryDelayMs);
+    });
+}
+connectToMongo();
+
+mongoose.connection.on('disconnected', () => {
+  console.error('⚠️ MongoDB disconnected - attempting to reconnect');
+  connectToMongo();
+});
 
 // Article Schema
 const articleSchema = new mongoose.Schema({
