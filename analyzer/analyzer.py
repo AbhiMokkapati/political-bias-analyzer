@@ -357,7 +357,7 @@ class PoliticalBiasAnalyzer:
                 # Subtle framings
                 r'\b(?:protections for|safeguard|ensure access|expand coverage)\b',
                 r'\b(?:advocates say|activists argue|progressives point out)\b',
-                r'\b(?:breakthrough|historic|landmark|groundbreaking)\b.*(?:rights|equality|justice)',
+                r'\b(?:breakthrough|historic|landmark|groundbreaking)\b.{0,50}(?:rights|equality|justice)',
             ],
             'liberal_negative': [
                 r'\b(?:conservative extremism|right-wing extremism|republican obstruction|GOP blocks)\b',
@@ -366,8 +366,8 @@ class PoliticalBiasAnalyzer:
                 r'\b(?:voter suppression|gerrymandering|restrict voting|disenfranchise)\b',
                 r'\b(?:discrimination|systemic racism|inequality|injustice)\b',
                 # Subtle negative framings
-                r'\b(?:critics|opponents)\b.*(?:conservative|republican|GOP)',
-                r'\b(?:rollback|dismantle|undermine|threaten)\b.*(?:protections|rights|access)',
+                r'\b(?:critics|opponents)\b.{0,50}(?:conservative|republican|GOP)',
+                r'\b(?:rollback|dismantle|undermine|threaten)\b.{0,50}(?:protections|rights|access)',
             ],
             'conservative_positive': [
                 r'\b(?:traditional values|family values|constitutional rights|founding fathers)\b',
@@ -381,9 +381,9 @@ class PoliticalBiasAnalyzer:
                 r'\b(?:personal responsibility|individual liberty|limited government)\b',
                 r'\b(?:pro-life|unborn|sanctity of life)\b',
                 # Subtle framings
-                r'\b(?:restore|protect|preserve|uphold)\b.*(?:tradition|heritage|values)',
+                r'\b(?:restore|protect|preserve|uphold)\b.{0,50}(?:tradition|heritage|values)',
                 r'\b(?:conservatives argue|republicans say|GOP points out)\b',
-                r'\b(?:prosperity|freedom|liberty|independence)\b.*(?:economic|personal)',
+                r'\b(?:prosperity|freedom|liberty|independence)\b.{0,50}(?:economic|personal)',
             ],
             'conservative_negative': [
                 r'\b(?:liberal agenda|socialist|socialism|communist|marxist|radical left)\b',
@@ -393,13 +393,12 @@ class PoliticalBiasAnalyzer:
                 r'\b(?:defund police|soft on crime|lawlessness)\b',
                 r'\b(?:tax and spend|government dependency|welfare state)\b',
                 # Subtle negative framings
-                r'\b(?:critics|opponents)\b.*(?:liberal|democrat|progressive)',
-                r'\b(?:burden|mandate|impose|force)\b.*(?:regulation|tax|restriction)',
+                r'\b(?:critics|opponents)\b.{0,50}(?:liberal|democrat|progressive)',
+                r'\b(?:burden|mandate|impose|force)\b.{0,50}(?:regulation|tax|restriction)',
             ],
             'neutral_indicators': [
                 r'\b(?:according to data|statistics show|research indicates)\b',
                 r'\b(?:bipartisan|across party lines|both parties)\b',
-                r'\b(?:reported|confirmed|announced|disclosed)\b',
             ]
         }
         
@@ -442,11 +441,24 @@ class PoliticalBiasAnalyzer:
                         aggregate['neutral'] += result['score']
 
             sentiment_scores = {k: v / len(chunks) for k, v in aggregate.items()}
-            max_sentiment = max(sentiment_scores, key=sentiment_scores.get)
+
+            # The underlying model is Twitter-trained, and applied to hard news it
+            # over-calls "negative" on merely conflict-framed but factual reporting
+            # (e.g. "Senate blocks bill") - plurality voting alone flips borderline
+            # cases (negative barely edging out neutral) into 'negative'. Require a
+            # real margin over neutral before overriding it; ties stay neutral.
+            SENTIMENT_MARGIN = 0.1
+            positive, negative, neutral = sentiment_scores['positive'], sentiment_scores['negative'], sentiment_scores['neutral']
+            if positive - neutral >= SENTIMENT_MARGIN and positive >= negative:
+                overall = 'positive'
+            elif negative - neutral >= SENTIMENT_MARGIN and negative >= positive:
+                overall = 'negative'
+            else:
+                overall = 'neutral'
 
             return {
-                'overall': max_sentiment,
-                'confidence': sentiment_scores[max_sentiment],
+                'overall': overall,
+                'confidence': sentiment_scores[overall],
                 **sentiment_scores
             }
         except Exception as e:
