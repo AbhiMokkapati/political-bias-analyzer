@@ -22,6 +22,12 @@ if hasattr(sys.stdout, 'reconfigure'):
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
+# `requests` has no default timeout, so a stalled connection (an upstream API
+# hiccup, a Render free-tier cold start) would hang the scheduled job for hours.
+REQUEST_TIMEOUT_SECONDS = 30
+# The backend may be cold-starting on a free plan; give the first sync more room.
+SYNC_TIMEOUT_SECONDS = 90
+
 # Shared .env lives at the repo root (also read by the backend/ Node server
 # and the frontend), not inside analyzer/ - point dotenv at it explicitly so
 # this works regardless of the process's cwd.
@@ -55,7 +61,7 @@ class GNewsCollector:
             params["to"] = to_date
         
         try:
-            response = requests.get(url, params=params)
+            response = requests.get(url, params=params, timeout=REQUEST_TIMEOUT_SECONDS)
             if response.status_code == 200:
                 data = response.json()
                 print(f"✓ Fetched {len(data.get('articles', []))} articles for '{query}'")
@@ -82,7 +88,7 @@ class GNewsCollector:
         }
         
         try:
-            response = requests.get(url, params=params)
+            response = requests.get(url, params=params, timeout=REQUEST_TIMEOUT_SECONDS)
             if response.status_code == 200:
                 data = response.json()
                 print(f"✓ Fetched {len(data.get('articles', []))} headlines in '{category}'")
@@ -128,7 +134,7 @@ class NYTArchiveCollector:
     def get_archive(self, year: int, month: int) -> List[Dict]:
         url = f"{self.base_url}/{year}/{month}.json"
         try:
-            response = requests.get(url, params={"api-key": self.api_key})
+            response = requests.get(url, params={"api-key": self.api_key}, timeout=REQUEST_TIMEOUT_SECONDS)
             if response.status_code == 200:
                 docs = response.json().get('response', {}).get('docs', [])
                 print(f"✓ Fetched {len(docs)} NYT articles for {year}-{month:02d}")
@@ -212,7 +218,7 @@ class GuardianCollector:
         }
 
         try:
-            response = requests.get(url, params=params)
+            response = requests.get(url, params=params, timeout=REQUEST_TIMEOUT_SECONDS)
             if response.status_code == 200:
                 results = response.json().get('response', {}).get('results', [])
                 print(f"✓ Fetched {len(results)} Guardian articles for '{query}'")
@@ -634,7 +640,8 @@ class BackendSync:
             response = requests.post(
                 f"{self.backend_url}/api/articles/analyzed",
                 json=article_data,
-                headers=headers
+                headers=headers,
+                timeout=SYNC_TIMEOUT_SECONDS
             )
             
             if response.status_code == 201:
@@ -652,7 +659,9 @@ class BackendSync:
         Trigger stats aggregation on backend
         """
         try:
-            response = requests.post(f"{self.backend_url}/api/stats/update")
+            response = requests.post(f"{self.backend_url}/api/stats/update", timeout=SYNC_TIMEOUT_SECONDS)
+            if response.status_code != 200:
+                print(f"✗ Stats update failed: {response.status_code}")
             return response.status_code == 200
         except Exception as e:
             print(f"✗ Stats update error: {e}")
@@ -678,7 +687,7 @@ def main():
     if not GNEWS_API_KEY and not NYT_API_KEY and not GUARDIAN_API_KEY:
         print("❌ ERROR: no news source API keys found in environment variables!")
         print("Set at least one of GNEWS_API_KEY, NYT_API_KEY, GUARDIAN_API_KEY in .env")
-        return
+        sys.exit(1)
 
     # Political topics to search (GNews + Guardian, which are query-based)
     SEARCH_QUERIES = [
@@ -728,8 +737,8 @@ def main():
     print(f"\nTotal articles collected: {len(articles)}")
 
     if len(articles) == 0:
-        print("No articles fetched. Exiting...")
-        return
+        print("No articles fetched from any source (quota exhausted or APIs down?). Exiting with failure...")
+        sys.exit(1)
 
     print("\n[2/5] Filtering out duplicates and low-quality articles...")
     articles = deduplicate_articles(articles)
@@ -783,6 +792,11 @@ def main():
         time.sleep(0.1)  # Rate limiting
     
     print(f"\nSuccessfully synced {success_count}/{len(analyzed_articles)} articles")
+    if success_count == 0:
+        # Nothing reached the backend (wrong BACKEND_URL / INTERNAL_API_KEY,
+        # backend down). Fail loudly so the scheduled run shows red.
+        print("❌ No articles were synced to the backend - exiting with failure.")
+        sys.exit(1)
 
     print("\n[5/5] Updating statistics...")
     backend.trigger_stats_update()
