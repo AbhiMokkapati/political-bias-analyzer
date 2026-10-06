@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
-    "test": "node --test --test-force-exit chartData.test.js",
+    "test": "node --test --test-force-exit chartData.test.js config.test.js",
     "preview": "vite preview",
     "launch": "node scripts/launch.js",
     "launch:fast": "node scripts/launch.js --skip-seed"
