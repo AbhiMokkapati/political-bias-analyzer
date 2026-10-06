@@ -11,6 +11,7 @@ from typing import Dict, List, Optional
 from dotenv import load_dotenv
 import warnings
 from datetime import datetime
+from relevance import assess_relevance
 warnings.filterwarnings('ignore')
 
 # On Windows, stdout defaults to the legacy console codepage (not UTF-8) when
@@ -775,6 +776,28 @@ def main():
     if len(articles) == 0:
         print("No usable articles after filtering. Exiting...")
         return
+
+    # Broad queries ("economy", "healthcare") also pull in sports, entertainment and
+    # product news. Drop those before the per-run cap so political articles get the
+    # analysis slots, and so they don't dilute the political-lean figures.
+    if os.getenv('RELEVANCE_FILTER', '1') != '0':
+        political_articles, dropped = [], []
+        for article in articles:
+            scoring_text = build_scoring_text(article.get('title'), article.get('description'), article.get('content'))
+            if assess_relevance(article.get('title') or '', scoring_text)['political']:
+                political_articles.append(article)
+            else:
+                dropped.append(article)
+        print(f"Relevance filter: kept {len(political_articles)} political articles, dropped {len(dropped)} non-political")
+        for article in dropped[:5]:
+            print(f"  - dropped: {(article.get('title') or '')[:90]}")
+        if not political_articles:
+            print("No politically relevant articles in this run.")
+            if len(articles) >= 20:
+                # With this many candidates, zero political ones means the filter or a source is broken.
+                sys.exit(1)
+            return
+        articles = political_articles
 
     # The NYT Archive API in particular can return thousands of articles for a
     # single month, and sentiment analysis is the slow, CPU-bound step of this
