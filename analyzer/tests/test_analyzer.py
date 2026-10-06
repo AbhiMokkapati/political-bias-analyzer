@@ -192,3 +192,89 @@ def test_duplicated_abstract_is_not_double_counted(module):
 def test_short_articles_are_scored_in_full(module):
     text = module.build_scoring_text('Title here', 'One short description sentence.', 'Another sentence follows.')
     assert text == 'Title here One short description sentence. Another sentence follows.'
+
+
+# --------------------------------------------------------------------------
+# Political-relevance filter
+# --------------------------------------------------------------------------
+
+def sports_article(url='http://example.test/sports1'):
+    return {**good_article(url), 'title': 'Trojans stun rivals with late comeback win',
+            'description': 'The team scored twice in the fourth quarter. ' + FILLER, 'content': FILLER}
+
+
+def test_relevance_keeps_political_and_drops_sports():
+    from relevance import assess_relevance
+    assert assess_relevance('Senate passes immigration bill', 'Republicans and Democrats clashed over the bill.')['political']
+    assert not assess_relevance('Trojans stun rivals', 'The team scored twice in the fourth quarter of the football game.')['political']
+
+
+def test_relevance_acronyms_are_case_sensitive():
+    from relevance import assess_relevance
+    # "ice" (frozen water) must not count as the ICE agency.
+    assert assess_relevance('Ice cream shop opens', 'ice and snow and cold drinks')['score'] == 0
+    assert assess_relevance('ICE agents detained workers', '')['score'] > 0
+
+
+def test_relevance_title_hit_scores_higher_than_body_hit():
+    from relevance import political_score
+    in_title, _ = political_score('Congress votes', 'nothing else here')
+    in_body, _ = political_score('A quiet day', 'Congress votes, nothing else here')
+    assert in_title > in_body
+
+
+def test_main_drops_non_political_articles_before_syncing(module, pipeline_env, monkeypatch):
+    synced = []
+    pipeline_env['articles'] = [good_article('http://example.test/pol'), sports_article()]
+    original_sync = module.BackendSync
+
+    class RecordingSync(original_sync):
+        def send_article(self, article):
+            synced.append(article['url'])
+            return True
+
+    monkeypatch.setattr(module, 'BackendSync', RecordingSync)
+    module.main()
+    assert synced == ['http://example.test/pol']
+
+
+def test_relevance_filter_can_be_disabled(module, pipeline_env, monkeypatch):
+    synced = []
+    pipeline_env['articles'] = [good_article('http://example.test/pol'), sports_article()]
+    original_sync = module.BackendSync
+
+    class RecordingSync(original_sync):
+        def send_article(self, article):
+            synced.append(article['url'])
+            return True
+
+    monkeypatch.setattr(module, 'BackendSync', RecordingSync)
+    monkeypatch.setenv('RELEVANCE_FILTER', '0')
+    module.main()
+    assert sorted(synced) == ['http://example.test/pol', 'http://example.test/sports1']
+
+
+def test_main_fails_when_a_big_batch_has_no_political_articles(module, pipeline_env):
+    pipeline_env['articles'] = [sports_article(f'http://example.test/s{i}') | {'title': f'Match report number {i}'} for i in range(25)]
+    with pytest.raises(SystemExit) as exc:
+        module.main()
+    assert exc.value.code == 1
+
+
+@pytest.mark.skipif(
+    not all(os.path.exists(os.path.join(THIS_DIR, '..', 'eval', f)) for f in ('labeling_sample.csv', 'holdout_sample.csv')),
+    reason='hand-labelled samples live in the gitignored analyzer/eval/ folder',
+)
+def test_relevance_filter_meets_quality_floor_on_labelled_samples():
+    """Guardrail for editing the keyword lists: recall of political articles and
+    removal of non-political ones must both stay >= 85% on the local labelled sets."""
+    import csv
+    from relevance import assess_relevance
+    for name in ('labeling_sample.csv', 'holdout_sample.csv'):
+        rows = list(csv.DictReader(open(os.path.join(THIS_DIR, '..', 'eval', name), encoding='utf-8-sig', newline='')))
+        truth = [((r.get('your_label') or '').strip() or r['claude_label']) != 'not_political' for r in rows]
+        pred = [assess_relevance(r['title'], r['snippet'])['political'] for r in rows]
+        recall = sum(t and p for t, p in zip(truth, pred)) / sum(truth)
+        dropped = sum((not t) and (not p) for t, p in zip(truth, pred)) / (len(truth) - sum(truth))
+        assert recall >= 0.85, f'{name}: recall {recall:.0%}'
+        assert dropped >= 0.85, f'{name}: dropped non-political {dropped:.0%}'

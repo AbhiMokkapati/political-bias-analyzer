@@ -24,6 +24,9 @@ analyzer/.venv/
 # Regenerated pipeline output
 analyzer/gnews_analysis_results.csv
 
+# Hand-labelled evaluation samples contain publisher text; keep them local.
+analyzer/eval/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
