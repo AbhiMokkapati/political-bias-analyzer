@@ -2,70 +2,36 @@
 @tailwind components;
 @tailwind utilities;
 
-:root {
-  --paper: #f2ece0;
-  --paper-raised: #fbf7ee;
-  --ink: #1c1a15;
-  --ink-soft: #55503f;
-  --ink-faint: #8c8570;
-  --rule: #1c1a15;
-  --rule-soft: #d8cfb8;
-  --liberal: #2547c9;
-  --liberal-soft: #dbe2fa;
-  --conservative: #b5342a;
-  --conservative-soft: #f6ded9;
-  --neutral: #8c8570;
-  --neutral-soft: #e9e3d3;
-  --unknown: #c9c0a4;
-  --positive: #3f6b1f;
-  --negative: #b5591f;
-}
-
-* {
-  box-sizing: border-box;
-}
-
-html {
-  background: var(--paper);
-}
-
-body {
-  margin: 0;
-  color: var(--ink);
-  background-color: var(--paper);
-  background-image:
-    radial-gradient(rgba(28, 26, 21, 0.05) 0.6px, transparent 0.6px);
-  background-size: 3px 3px;
-  font-family: 'Archivo', ui-sans-serif, system-ui, sans-serif;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-}
-
-.font-display {
-  font-family: 'Fraunces', 'Iowan Old Style', 'Palatino Linotype', serif;
-  font-optical-sizing: auto;
-}
-
-.font-mono {
-  font-family: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
-}
-
-::selection {
-  background: var(--ink);
-  color: var(--paper-raised);
-}
-
-@keyframes press-in {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
+@layer base {
+  html {
+    /* 17px body text: editorial reading size. Tailwind's rem scale follows it
+       (text-sm = 14.9px), so nothing on the page renders below 14px. */
+    font-size: 17px;
   }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
 
-.press-in {
-  animation: press-in 0.5s cubic-bezier(0.16, 1, 0.3, 1) both;
+  body {
+    @apply bg-paper font-sans text-ink antialiased;
+    margin: 0;
+    line-height: 1.6;
+  }
+
+  ::selection {
+    @apply bg-ink text-paper;
+  }
+
+  :focus-visible {
+    outline: 2px solid theme('colors.ink');
+    outline-offset: 2px;
+  }
+
+  /* Recharts renders SVG text with its own defaults. */
+  .recharts-text,
+  .recharts-legend-item-text {
+    font-size: 14px;
+  }
+
+  .recharts-pie-label-text {
+    font-size: 14px;
+    fill: theme('colors.ink-soft');
+  }
 }

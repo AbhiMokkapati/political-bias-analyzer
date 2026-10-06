@@ -1,6 +1,9 @@
-requests>=2.31.0
-pandas>=2.1.0
-numpy>=1.24.3
-transformers>=4.35.0
-torch>=2.1.0
-python-dotenv>=1.0.0
+# Direct dependencies pinned so the scheduled job can't break on an upstream
+# release. Bump deliberately: change the pin, run `pytest analyzer/tests`, and
+# run the analyzer once locally before merging.
+requests==2.34.2
+pandas==2.3.3
+numpy==2.5.1
+transformers==5.15.0
+torch==2.13.0
+python-dotenv==1.2.2

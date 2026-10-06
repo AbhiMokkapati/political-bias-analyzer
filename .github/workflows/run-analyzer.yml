@@ -7,9 +7,15 @@ on:
     - cron: '0 */6 * * *'
   workflow_dispatch: {}
 
+# The job only reads the repo; it never needs to write to it.
+permissions:
+  contents: read
+
 jobs:
   analyze:
     runs-on: ubuntu-latest
+    # Fail fast instead of burning GitHub's 6h default if something hangs.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -29,7 +35,6 @@ jobs:
           GUARDIAN_API_KEY: ${{ secrets.GUARDIAN_API_KEY }}
           NYT_MONTHS_BACK: '0'
           MAX_ARTICLES_PER_RUN: '150'
-          MONGODB_URI: ${{ secrets.MONGODB_URI }}
           BACKEND_URL: ${{ secrets.BACKEND_URL }}
           INTERNAL_API_KEY: ${{ secrets.INTERNAL_API_KEY }}
         run: python analyzer/analyzer.py

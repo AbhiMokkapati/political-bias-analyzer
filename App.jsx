@@ -1,161 +1,123 @@
-// src/App.jsx - Dashboard with real API integration
+// Dashboard. Layout and tokens are documented in DESIGN.md (Editorial direction).
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { BarChart, Bar, PieChart, Pie, Cell, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
-import { TrendingUp, Newspaper, Activity, Target, RefreshCw, AlertCircle, Search, ChevronLeft, ChevronRight, X } from 'lucide-react';
+import { RefreshCw, ChevronLeft, ChevronRight, Search } from 'lucide-react';
+import { COLORS, NEUTRAL_TEXT, biasPieData, showTimelineDots, leanTextColor, classifyLean, leanSummary } from './chartData.js';
+import { useApi } from './useApi.js';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001/api';
+const ARTICLES_PER_PAGE = 10;
 
-// Bias (liberal/conservative) is a diverging pair with a neutral ink-adjacent
-// midpoint; sentiment reuses the same neutral but its own good/serious pair
-// so it never visually collides with the bias colors when both charts are
-// on screen together. Treated as real newsprint ink, not pastel SaaS tints.
-const COLORS = {
-  liberal: '#2547c9',
-  conservative: '#b5342a',
-  neutral: '#8c8570',
-  unknown: '#c9c0a4',
-  positive: '#3f6b1f',
-  negative: '#b5591f'
-};
+const AXIS_TICK = { fontSize: 14, fill: NEUTRAL_TEXT };
 
-// Classifies a source's average bias score using the same thresholds
-// everywhere it's shown, so the dashboard never disagrees with itself.
-const LEAN_THRESHOLD = 0.2;
-function classifyLean(avgBias) {
-  if (avgBias > LEAN_THRESHOLD) return { label: 'Liberal', color: COLORS.liberal };
-  if (avgBias < -LEAN_THRESHOLD) return { label: 'Conservative', color: COLORS.conservative };
-  return { label: 'Neutral', color: COLORS.neutral };
-}
+// Recharts colors label/legend text with the series color by default, which
+// leaves pale series (Unknown, Neutral) unreadable. Keep text in ink; the swatch
+// carries the color.
+const legendText = (value) => <span style={{ color: NEUTRAL_TEXT }}>{value}</span>;
+const PieLabel = ({ x, y, textAnchor, name, percent }) => (
+  <text x={x} y={y} textAnchor={textAnchor} dominantBaseline="central" fill={NEUTRAL_TEXT} fontSize={14}>
+    {`${name} ${(percent * 100).toFixed(0)}%`}
+  </text>
+);
+const CONTROL = 'min-h-11 rounded-md border border-control bg-paper px-3 text-sm text-ink';
+const BUTTON_PRIMARY = 'inline-flex min-h-11 items-center gap-2 rounded-md bg-ink px-4 text-sm font-semibold text-paper hover:bg-ink-soft disabled:opacity-50';
+const BUTTON_QUIET = 'inline-flex min-h-11 items-center gap-1 rounded-md border border-control px-3 text-sm font-medium text-ink hover:bg-ink hover:text-paper disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-ink';
 
-const today = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
-
-// StatCard component moved outside Dashboard
-const StatCard = ({ title, value, icon: Icon, color, index }) => (
-  <div
-    className="press-in flex-1 min-w-[160px] py-5 px-5 border-t-4 sm:border-t-0 sm:border-l-4 border-ink bg-paper-raised sm:bg-transparent"
-    style={{ borderColor: color, animationDelay: `${index * 80}ms` }}
-  >
-    <div className="flex items-center gap-2 mb-2">
-      <Icon className="w-3.5 h-3.5" style={{ color }} />
-      <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-ink-soft">{title}</p>
-    </div>
-    <p className="font-display text-4xl font-semibold text-ink tabular-nums leading-none">{value}</p>
+const Figure = ({ label, value }) => (
+  <div>
+    <dt className="text-sm text-ink-soft">{label}</dt>
+    <dd className="mt-1 font-display text-4xl font-semibold tabular-nums leading-none">{value}</dd>
   </div>
 );
 
-// Headline diverging bar: net share of liberal vs. conservative articles,
-// with neutral/unknown shown as the unfilled remainder. This is the single
-// number readers of a bias tracker actually want at a glance.
-const LeanBar = ({ biasBreakdown }) => {
-  const liberal = biasBreakdown?.liberal || 0;
-  const conservative = biasBreakdown?.conservative || 0;
-  const neutral = biasBreakdown?.neutral || 0;
-  const unknown = biasBreakdown?.unknown || 0;
-  const total = liberal + conservative + neutral + unknown;
-
-  if (total === 0) return null;
-
-  const liberalPct = (liberal / total) * 100;
-  const conservativePct = (conservative / total) * 100;
-  const otherPct = 100 - liberalPct - conservativePct;
+// Lead statement + one thin bar: the single thing a reader of a bias tracker
+// wants at a glance, written as a sentence rather than a dashboard widget.
+const OverallLean = ({ biasBreakdown }) => {
+  const summary = leanSummary(biasBreakdown);
+  if (!summary) return null;
+  const { total, liberalPct, conservativePct, otherPct } = summary;
+  const description = `${liberalPct.toFixed(0)}% liberal, ${conservativePct.toFixed(0)}% conservative, ${otherPct.toFixed(0)}% neutral or unknown`;
 
   return (
-    <div className="press-in border-2 border-ink bg-paper-raised p-6 sm:p-8 mb-10">
-      <div className="flex items-center justify-between mb-5 pb-3 border-b border-rule">
-        <h2 className="font-display text-lg sm:text-xl font-semibold text-ink italic">The Overall Lean</h2>
-        <div className="flex items-center gap-5 font-mono text-xs uppercase tracking-wide">
-          <span className="flex items-center gap-1.5 font-semibold" style={{ color: COLORS.liberal }}>
-            <span className="w-2.5 h-2.5" style={{ backgroundColor: COLORS.liberal }} />
-            Liberal {liberalPct.toFixed(0)}%
-          </span>
-          <span className="flex items-center gap-1.5 font-semibold" style={{ color: COLORS.conservative }}>
-            <span className="w-2.5 h-2.5" style={{ backgroundColor: COLORS.conservative }} />
-            Conservative {conservativePct.toFixed(0)}%
-          </span>
-        </div>
-      </div>
-      <div className="flex h-4 overflow-hidden bg-paper border border-ink">
+    <section aria-labelledby="lean-heading">
+      <h2 id="lean-heading" className="text-sm font-semibold text-ink-soft">The overall lean</h2>
+      <p className="mt-3 max-w-3xl font-display text-3xl font-semibold leading-tight sm:text-4xl">
+        Of {total.toLocaleString()} articles,{' '}
+        <span style={{ color: COLORS.liberal }}>{liberalPct.toFixed(0)}% lean liberal</span> and{' '}
+        <span style={{ color: COLORS.conservative }}>{conservativePct.toFixed(0)}% lean conservative</span>.
+      </p>
+      <p className="mt-2 text-ink-soft">The rest read as neutral or could not be classified.</p>
+      <div role="img" aria-label={description} className="mt-6 flex h-3 overflow-hidden rounded-full bg-rule">
         <div style={{ width: `${liberalPct}%`, backgroundColor: COLORS.liberal }} />
         <div style={{ width: `${otherPct}%`, backgroundColor: COLORS.unknown }} />
         <div style={{ width: `${conservativePct}%`, backgroundColor: COLORS.conservative }} />
       </div>
-    </div>
+    </section>
   );
 };
 
-const ARTICLES_PER_PAGE = 10;
+const LoadingSkeleton = () => (
+  <div aria-busy="true" aria-live="polite" className="space-y-12">
+    <p className="sr-only">Loading analysis data</p>
+    <div className="space-y-4">
+      <div className="h-4 w-32 rounded bg-rule motion-safe:animate-pulse" />
+      <div className="h-10 w-full max-w-3xl rounded bg-rule motion-safe:animate-pulse" />
+      <div className="h-3 w-full rounded-full bg-rule motion-safe:animate-pulse" />
+    </div>
+    <div className="grid grid-cols-2 gap-6 sm:grid-cols-4">
+      {[0, 1, 2, 3].map((i) => <div key={i} className="h-16 rounded bg-rule motion-safe:animate-pulse" />)}
+    </div>
+  </div>
+);
 
 const Dashboard = () => {
-  const [stats, setStats] = useState(null);
-  const [articles, setArticles] = useState([]);
-  const [totalArticles, setTotalArticles] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [articlesLoading, setArticlesLoading] = useState(false);
-  const [error, setError] = useState(null);
   const [dateRange, setDateRange] = useState('7');
+  const [reloadToken, setReloadToken] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
 
-  // Article list filters
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
   const [biasFilter, setBiasFilter] = useState('');
   const [sentimentFilter, setSentimentFilter] = useState('');
   const [page, setPage] = useState(0);
 
-  // Fetch dashboard stats (separate from the article list so filtering/paging
-  // articles doesn't re-fetch and re-render the charts)
-  const fetchStats = async (days = '7') => {
-    try {
-      setLoading(true);
-      setError(null);
-      const statsRes = await axios.get(`${API_BASE_URL}/stats/dashboard?days=${days}`);
-      if (statsRes.data.success) {
-        setStats(statsRes.data.data);
-      }
-      setLoading(false);
-    } catch (err) {
-      console.error('Error fetching stats:', err);
-      setError(err.response?.data?.error || 'Failed to fetch data. Make sure the backend is running.');
-      setLoading(false);
-    }
-  };
+  // Stats and the article list are separate requests so filtering/paging the
+  // list never re-fetches or re-renders the charts.
+  const statsQuery = useApi(`${API_BASE_URL}/stats/dashboard`, { days: dateRange }, reloadToken, 'Failed to fetch data. Make sure the backend is running.');
+  const articlesParams = { limit: ARTICLES_PER_PAGE, skip: page * ARTICLES_PER_PAGE };
+  if (search) articlesParams.search = search;
+  if (biasFilter) articlesParams.biasDirection = biasFilter;
+  if (sentimentFilter) articlesParams.sentiment = sentimentFilter;
+  const articlesQuery = useApi(`${API_BASE_URL}/articles`, articlesParams, reloadToken, 'Could not load articles.');
 
-  // Fetch the (filtered, paginated) article list
-  const fetchArticles = async () => {
-    try {
-      setArticlesLoading(true);
-      const params = {
-        limit: ARTICLES_PER_PAGE,
-        skip: page * ARTICLES_PER_PAGE
-      };
-      if (search) params.search = search;
-      if (biasFilter) params.biasDirection = biasFilter;
-      if (sentimentFilter) params.sentiment = sentimentFilter;
+  const stats = statsQuery.data?.data;
+  const articles = articlesQuery.data?.articles || [];
+  const totalArticles = articlesQuery.data?.total || 0;
+  const totalPages = Math.max(1, Math.ceil(totalArticles / ARTICLES_PER_PAGE));
+  const hasActiveFilters = Boolean(search || biasFilter || sentimentFilter);
 
-      const articlesRes = await axios.get(`${API_BASE_URL}/articles`, { params });
-      if (articlesRes.data.success) {
-        setArticles(articlesRes.data.articles);
-        setTotalArticles(articlesRes.data.total || 0);
-      }
-      setArticlesLoading(false);
-    } catch (err) {
-      console.error('Error fetching articles:', err);
-      setArticlesLoading(false);
-    }
-  };
+  // Debounce the search box so we're not hitting the API on every keystroke.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setPage(0);
+      setSearch(searchInput.trim());
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
 
-  // Trigger manual stats update
+  const retry = () => setReloadToken((n) => n + 1);
+
+  // Recompute today's aggregates on the server, then re-fetch everything.
   const handleRefresh = async () => {
+    setRefreshing(true);
     try {
-      setRefreshing(true);
       await axios.post(`${API_BASE_URL}/stats/update`);
-      await Promise.all([fetchStats(dateRange), fetchArticles()]);
-      setRefreshing(false);
     } catch (err) {
-      console.error('Error refreshing:', err);
-      setRefreshing(false);
+      console.error('Error refreshing:', err.message);
     }
+    retry();
+    setRefreshing(false);
   };
 
   const clearFilters = () => {
@@ -166,393 +128,290 @@ const Dashboard = () => {
     setPage(0);
   };
 
-  const hasActiveFilters = search || biasFilter || sentimentFilter;
-
-  useEffect(() => {
-    fetchStats(dateRange);
-  }, [dateRange]);
-
-  useEffect(() => {
-    fetchArticles();
-  }, [page, search, biasFilter, sentimentFilter]);
-
-  // Debounce the search box so we're not hitting the API on every keystroke
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setPage(0);
-      setSearch(searchInput.trim());
-    }, 400);
-    return () => clearTimeout(timer);
-  }, [searchInput]);
-
-  const totalPages = Math.max(1, Math.ceil(totalArticles / ARTICLES_PER_PAGE));
-
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-paper flex items-center justify-center">
-        <div className="text-center">
-          <Activity className="w-10 h-10 text-ink animate-spin mx-auto mb-4" />
-          <p className="font-mono text-sm uppercase tracking-widest text-ink-soft">Loading analysis data&hellip;</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="min-h-screen bg-paper flex items-center justify-center px-4">
-        <div className="text-center max-w-md border-2 border-ink bg-paper-raised p-8">
-          <AlertCircle className="w-10 h-10 text-conservative mx-auto mb-4" style={{ color: COLORS.conservative }} />
-          <h2 className="font-display text-2xl font-semibold text-ink mb-2">Connection Error</h2>
-          <p className="text-ink-soft mb-6">{error}</p>
-          <button
-            onClick={() => fetchStats(dateRange)}
-            className="font-mono text-xs uppercase tracking-wide px-5 py-2.5 bg-ink text-paper-raised hover:bg-ink-soft transition"
-          >
-            Retry Connection
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  if (!stats) {
-    return (
-      <div className="min-h-screen bg-paper flex items-center justify-center">
-        <div className="text-center">
-          <Newspaper className="w-10 h-10 text-ink-faint mx-auto mb-4" />
-          <p className="font-display text-xl text-ink">No data available yet.</p>
-          <p className="font-mono text-xs uppercase tracking-wide text-ink-faint mt-2">Run the Python analyzer to populate data.</p>
-        </div>
-      </div>
-    );
-  }
+  const showMain = stats && !statsQuery.error;
 
   return (
-    <div className="min-h-screen bg-paper">
-      <header className="border-b-4 border-ink">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-8 pb-6">
-          <div className="flex items-center justify-between font-mono text-[11px] uppercase tracking-[0.18em] text-ink-soft border-b border-rule pb-3 mb-6">
-            <span>Live Data Desk &middot; Automated Wire Analysis</span>
-            <span className="hidden sm:inline">{today}</span>
+    <div className="min-h-screen">
+      <header className="mx-auto max-w-5xl px-4 pb-4 pt-12 sm:px-6">
+        <div className="flex flex-col justify-between gap-8 md:flex-row md:items-end">
+          <div>
+            <h1 className="font-display text-4xl font-bold leading-tight tracking-tight sm:text-5xl">Political Bias Analyzer</h1>
+            <p className="mt-3 max-w-xl text-lg text-ink-soft">
+              How the news leans and how it sounds: political lean and sentiment for articles from GNews, The Guardian and the New York Times, re-scored every six hours.
+            </p>
           </div>
-
-          <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
-            <div>
-              <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight text-ink leading-[0.95]">
-                Political Bias<br className="hidden sm:block" /> Analyzer
-              </h1>
-              <p className="font-mono text-xs sm:text-sm text-ink-soft mt-3 max-w-md">
-                Sentiment and political-lean tracking, sourced continuously from GNews, The Guardian &amp; the NYT.
-              </p>
-            </div>
-            <div className="flex gap-3">
-              <select
-                value={dateRange}
-                onChange={(e) => setDateRange(e.target.value)}
-                className="font-mono text-xs uppercase tracking-wide px-4 py-2.5 border-2 border-ink bg-paper-raised text-ink focus:outline-none focus:ring-2 focus:ring-ink"
-              >
-                <option value="1">Last 24 Hours</option>
-                <option value="7">Last 7 Days</option>
-                <option value="30">Last 30 Days</option>
-              </select>
-              <button
-                onClick={handleRefresh}
-                disabled={refreshing}
-                className="font-mono text-xs uppercase tracking-wide px-4 py-2.5 bg-ink text-paper-raised hover:bg-ink-soft transition flex items-center gap-2 disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-                {refreshing ? 'Refreshing' : 'Refresh'}
-              </button>
-            </div>
+          <div className="flex gap-3">
+            <select
+              value={dateRange}
+              aria-label="Date range"
+              onChange={(e) => setDateRange(e.target.value)}
+              className={CONTROL}
+            >
+              <option value="1">Last 24 hours</option>
+              <option value="7">Last 7 days</option>
+              <option value="30">Last 30 days</option>
+            </select>
+            <button onClick={handleRefresh} disabled={refreshing} className={BUTTON_PRIMARY}>
+              <RefreshCw className={`h-4 w-4 ${refreshing ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />
+              {refreshing ? 'Refreshing' : 'Refresh'}
+            </button>
           </div>
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-10">
-        <LeanBar biasBreakdown={stats.biasBreakdown} />
-
-        <div className="flex flex-wrap border-2 border-ink divide-x-0 sm:divide-x divide-rule mb-10">
-          <StatCard
-            title="Total Articles"
-            value={stats.totalArticles?.toLocaleString() || '0'}
-            icon={Newspaper}
-            color="#1c1a15"
-            index={0}
-          />
-          <StatCard
-            title="Avg Bias Strength"
-            value={stats.avgBiasScore?.toFixed(2) || '0.00'}
-            icon={Target}
-            color="#6b4fae"
-            index={1}
-          />
-          <StatCard
-            title="Liberal Leaning"
-            value={stats.biasBreakdown?.liberal || 0}
-            icon={TrendingUp}
-            color={COLORS.liberal}
-            index={2}
-          />
-          <StatCard
-            title="Conservative Leaning"
-            value={stats.biasBreakdown?.conservative || 0}
-            icon={TrendingUp}
-            color={COLORS.conservative}
-            index={3}
-          />
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-10">
-          <div className="border-2 border-ink bg-paper-raised p-6">
-            <h2 className="font-display text-lg font-semibold italic text-ink mb-4">Bias Distribution</h2>
-            {stats.biasBreakdown && (
-              <ResponsiveContainer width="100%" height={300}>
-                <PieChart>
-                  <Pie
-                    data={[
-                      { name: 'Liberal', value: stats.biasBreakdown.liberal },
-                      { name: 'Conservative', value: stats.biasBreakdown.conservative },
-                      { name: 'Neutral', value: stats.biasBreakdown.neutral },
-                      { name: 'Unknown', value: stats.biasBreakdown.unknown || 0 }
-                    ].filter(d => d.value > 0)}
-                    cx="50%"
-                    cy="50%"
-                    labelLine={false}
-                    label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
-                    outerRadius={100}
-                    dataKey="value"
-                  >
-                    <Cell fill={COLORS.liberal} />
-                    <Cell fill={COLORS.conservative} />
-                    <Cell fill={COLORS.neutral} />
-                    <Cell fill={COLORS.unknown} />
-                  </Pie>
-                  <Legend />
-                  <Tooltip />
-                </PieChart>
-              </ResponsiveContainer>
-            )}
-          </div>
-
-          <div className="border-2 border-ink bg-paper-raised p-6">
-            <h2 className="font-display text-lg font-semibold italic text-ink mb-4">Sentiment Analysis</h2>
-            {stats.sentimentBreakdown && (
-              <ResponsiveContainer width="100%" height={300}>
-                <BarChart
-                  data={[
-                    { sentiment: 'Positive', count: stats.sentimentBreakdown.positive },
-                    { sentiment: 'Negative', count: stats.sentimentBreakdown.negative },
-                    { sentiment: 'Neutral', count: stats.sentimentBreakdown.neutral }
-                  ]}
-                >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#d8cfb8" vertical={false} />
-                  <XAxis dataKey="sentiment" tickLine={false} axisLine={{ stroke: '#1c1a15' }} />
-                  <YAxis tickLine={false} axisLine={{ stroke: '#1c1a15' }} allowDecimals={false} />
-                  <Tooltip />
-                  <Bar dataKey="count" radius={[0, 0, 0, 0]}>
-                    <Cell fill={COLORS.positive} />
-                    <Cell fill={COLORS.negative} />
-                    <Cell fill={COLORS.neutral} />
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            )}
-          </div>
-        </div>
-
-        {stats.timeline && stats.timeline.length > 0 && (
-          <div className="border-2 border-ink bg-paper-raised p-6 mb-10">
-            <h2 className="font-display text-lg font-semibold italic text-ink mb-4">Bias Trend Over Time</h2>
-            <ResponsiveContainer width="100%" height={300}>
-              <LineChart data={stats.timeline}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#d8cfb8" vertical={false} />
-                <XAxis dataKey="date" tickLine={false} axisLine={{ stroke: '#1c1a15' }} />
-                <YAxis tickLine={false} axisLine={{ stroke: '#1c1a15' }} allowDecimals={false} />
-                <Tooltip />
-                <Legend />
-                <Line type="monotone" dataKey="liberal" stroke={COLORS.liberal} strokeWidth={2} dot={false} />
-                <Line type="monotone" dataKey="conservative" stroke={COLORS.conservative} strokeWidth={2} dot={false} />
-                <Line type="monotone" dataKey="neutral" stroke={COLORS.neutral} strokeWidth={2} dot={false} />
-              </LineChart>
-            </ResponsiveContainer>
+      <main className="mx-auto max-w-5xl px-4 pb-16 pt-12 sm:px-6">
+        {statsQuery.error && (
+          <div role="alert" className="max-w-md py-16">
+            <h2 className="font-display text-2xl font-semibold">Can&rsquo;t reach the data</h2>
+            <p className="mt-2 text-ink-soft">{statsQuery.error}</p>
+            <button onClick={retry} className={`${BUTTON_PRIMARY} mt-6`}>Try again</button>
           </div>
         )}
 
-        {stats.sourceBreakdown && stats.sourceBreakdown.length > 0 && (
-          <div className="border-2 border-ink bg-paper-raised p-6 mb-10">
-            <h2 className="font-display text-lg font-semibold italic text-ink mb-4">Source Breakdown</h2>
-            <div className="overflow-x-auto">
-              <table className="w-full">
-                <thead>
-                  <tr className="border-b-2 border-ink">
-                    <th className="px-4 py-2 text-left font-mono text-[11px] font-medium text-ink-soft uppercase tracking-wide">Source</th>
-                    <th className="px-4 py-2 text-left font-mono text-[11px] font-medium text-ink-soft uppercase tracking-wide">Articles</th>
-                    <th className="px-4 py-2 text-left font-mono text-[11px] font-medium text-ink-soft uppercase tracking-wide">Avg Bias</th>
-                    <th className="px-4 py-2 text-left font-mono text-[11px] font-medium text-ink-soft uppercase tracking-wide">Tendency</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-rule">
-                  {stats.sourceBreakdown.map((source, idx) => {
-                    const lean = classifyLean(source.avgBias);
-                    return (
-                      <tr key={idx} className="hover:bg-paper transition">
-                        <td className="px-4 py-3 text-sm font-semibold text-ink">{source.source}</td>
-                        <td className="px-4 py-3 text-sm font-mono text-ink-soft tabular-nums">{source.count}</td>
-                        <td className="px-4 py-3 text-sm font-mono text-ink-soft tabular-nums">{source.avgBias.toFixed(2)}</td>
-                        <td className="px-4 py-3">
-                          <span
-                            className="px-2 py-1 font-mono text-[11px] font-medium uppercase tracking-wide border"
-                            style={{ borderColor: lean.color, color: lean.color }}
-                          >
-                            {lean.label}
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+        {!statsQuery.error && !stats && statsQuery.loading && <LoadingSkeleton />}
+
+        {!statsQuery.error && !stats && !statsQuery.loading && (
+          <div className="max-w-md py-16">
+            <h2 className="font-display text-2xl font-semibold">No analysis yet</h2>
+            <p className="mt-2 text-ink-soft">Run the Python analyzer to populate data.</p>
+          </div>
+        )}
+
+        {showMain && (
+          <div aria-busy={statsQuery.loading} className={`space-y-16 transition-opacity ${statsQuery.loading ? 'opacity-60' : ''}`}>
+            <OverallLean biasBreakdown={stats.biasBreakdown} />
+
+            <dl className="grid grid-cols-2 gap-x-8 gap-y-8 sm:grid-cols-4">
+              <Figure label="Articles analyzed" value={stats.totalArticles?.toLocaleString() || '0'} />
+              <Figure label="Average bias strength" value={stats.avgBiasScore?.toFixed(2) || '0.00'} />
+              <Figure label="Leaning liberal" value={stats.biasBreakdown?.liberal || 0} />
+              <Figure label="Leaning conservative" value={stats.biasBreakdown?.conservative || 0} />
+            </dl>
+
+            <div className="grid grid-cols-1 gap-12 lg:grid-cols-2">
+              <section aria-labelledby="distribution-heading">
+                <h2 id="distribution-heading" className="font-display text-2xl font-semibold">Bias distribution</h2>
+                {stats.biasBreakdown && (
+                  <ResponsiveContainer width="100%" height={300}>
+                    <PieChart>
+                      <Pie
+                        data={biasPieData(stats.biasBreakdown)}
+                        cx="50%"
+                        cy="50%"
+                        labelLine={false}
+                        label={PieLabel}
+                        outerRadius={100}
+                        dataKey="value"
+                        stroke="none"
+                      >
+                        {biasPieData(stats.biasBreakdown).map((slice) => (
+                          <Cell key={slice.name} fill={slice.fill} />
+                        ))}
+                      </Pie>
+                      <Legend formatter={legendText} />
+                      <Tooltip />
+                    </PieChart>
+                  </ResponsiveContainer>
+                )}
+              </section>
+
+              <section aria-labelledby="sentiment-heading">
+                <h2 id="sentiment-heading" className="font-display text-2xl font-semibold">Sentiment</h2>
+                {stats.sentimentBreakdown && (
+                  <ResponsiveContainer width="100%" height={300}>
+                    <BarChart
+                      data={[
+                        { sentiment: 'Positive', count: stats.sentimentBreakdown.positive },
+                        { sentiment: 'Negative', count: stats.sentimentBreakdown.negative },
+                        { sentiment: 'Neutral', count: stats.sentimentBreakdown.neutral }
+                      ]}
+                    >
+                      <CartesianGrid stroke="#e3ded0" vertical={false} />
+                      <XAxis dataKey="sentiment" tick={AXIS_TICK} tickLine={false} axisLine={false} />
+                      <YAxis tick={AXIS_TICK} tickLine={false} axisLine={false} allowDecimals={false} />
+                      <Tooltip />
+                      <Bar dataKey="count" radius={[3, 3, 0, 0]}>
+                        <Cell fill={COLORS.positive} />
+                        <Cell fill={COLORS.negative} />
+                        <Cell fill={COLORS.neutral} />
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </section>
             </div>
+
+            {stats.timeline && stats.timeline.length > 0 && (
+              <section aria-labelledby="trend-heading">
+                <h2 id="trend-heading" className="font-display text-2xl font-semibold">Bias trend over time</h2>
+                <ResponsiveContainer width="100%" height={300}>
+                  <LineChart data={stats.timeline}>
+                    <CartesianGrid stroke="#e3ded0" vertical={false} />
+                    <XAxis dataKey="date" tick={AXIS_TICK} tickLine={false} axisLine={false} />
+                    <YAxis tick={AXIS_TICK} tickLine={false} axisLine={false} allowDecimals={false} />
+                    <Tooltip />
+                    <Legend formatter={legendText} />
+                    <Line type="monotone" dataKey="liberal" name="Liberal" stroke={COLORS.liberal} strokeWidth={2} dot={showTimelineDots(stats.timeline)} />
+                    <Line type="monotone" dataKey="conservative" name="Conservative" stroke={COLORS.conservative} strokeWidth={2} dot={showTimelineDots(stats.timeline)} />
+                    <Line type="monotone" dataKey="neutral" name="Neutral" stroke={COLORS.neutral} strokeWidth={2} dot={showTimelineDots(stats.timeline)} />
+                  </LineChart>
+                </ResponsiveContainer>
+              </section>
+            )}
+
+            {stats.sourceBreakdown && stats.sourceBreakdown.length > 0 && (
+              <section aria-labelledby="sources-heading">
+                <h2 id="sources-heading" className="font-display text-2xl font-semibold">Sources</h2>
+                <div className="mt-4 overflow-x-auto">
+                  <table className="w-full min-w-[32rem] text-left">
+                    <caption className="sr-only">Article count and average lean by source</caption>
+                    <thead>
+                      <tr className="border-b border-rule text-sm text-ink-soft">
+                        <th scope="col" className="py-3 pr-4 font-medium">Source</th>
+                        <th scope="col" className="py-3 pr-4 text-right font-medium">Articles</th>
+                        <th scope="col" className="py-3 pr-4 text-right font-medium">Average bias</th>
+                        <th scope="col" className="py-3 font-medium">Tendency</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-rule">
+                      {stats.sourceBreakdown.map((source) => {
+                        const lean = classifyLean(source.avgBias);
+                        return (
+                          <tr key={source.source}>
+                            <th scope="row" className="py-3 pr-4 font-semibold">{source.source}</th>
+                            <td className="py-3 pr-4 text-right tabular-nums text-ink-soft">{source.count}</td>
+                            <td className="py-3 pr-4 text-right tabular-nums text-ink-soft">{source.avgBias.toFixed(2)}</td>
+                            <td className="py-3 font-semibold" style={{ color: lean.color }}>{lean.label}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
           </div>
         )}
 
-        <div className="border-2 border-ink bg-paper-raised p-6">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-5 pb-4 border-b border-rule">
-            <h2 className="font-display text-xl font-semibold italic text-ink">Articles</h2>
+        <section aria-labelledby="articles-heading" className="mt-16">
+          <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
+            <div>
+              <h2 id="articles-heading" className="font-display text-2xl font-semibold">Articles</h2>
+              <p className="mt-1 text-sm text-ink-soft">All analyzed articles, newest first. The date range above applies to the figures and charts only.</p>
+            </div>
 
-            <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
               <div className="relative">
-                <Search className="w-4 h-4 text-ink-faint absolute left-3 top-1/2 -translate-y-1/2" />
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-faint" aria-hidden="true" />
                 <input
-                  type="text"
+                  type="search"
                   value={searchInput}
+                  aria-label="Search article titles"
                   onChange={(e) => setSearchInput(e.target.value)}
-                  placeholder="Search titles..."
-                  className="pl-9 pr-3 py-2 border-2 border-ink bg-paper text-sm focus:outline-none focus:ring-2 focus:ring-ink w-full sm:w-56"
+                  placeholder="Search titles"
+                  className={`${CONTROL} w-full pl-9 placeholder:text-ink-faint sm:w-56`}
                 />
               </div>
-
               <select
                 value={biasFilter}
+                aria-label="Filter by bias"
                 onChange={(e) => { setBiasFilter(e.target.value); setPage(0); }}
-                className="px-3 py-2 border-2 border-ink bg-paper font-mono text-xs uppercase tracking-wide focus:outline-none focus:ring-2 focus:ring-ink"
+                className={CONTROL}
               >
-                <option value="">All Bias</option>
+                <option value="">All bias</option>
                 <option value="liberal">Liberal</option>
                 <option value="conservative">Conservative</option>
                 <option value="neutral">Neutral</option>
               </select>
-
               <select
                 value={sentimentFilter}
+                aria-label="Filter by sentiment"
                 onChange={(e) => { setSentimentFilter(e.target.value); setPage(0); }}
-                className="px-3 py-2 border-2 border-ink bg-paper font-mono text-xs uppercase tracking-wide focus:outline-none focus:ring-2 focus:ring-ink"
+                className={CONTROL}
               >
-                <option value="">All Sentiment</option>
+                <option value="">All sentiment</option>
                 <option value="positive">Positive</option>
                 <option value="negative">Negative</option>
                 <option value="neutral">Neutral</option>
               </select>
-
               {hasActiveFilters && (
-                <button
-                  onClick={clearFilters}
-                  className="flex items-center gap-1 px-3 py-2 font-mono text-xs uppercase tracking-wide text-ink-soft hover:text-ink"
-                >
-                  <X className="w-3.5 h-3.5" /> Clear
+                <button onClick={clearFilters} className="min-h-11 px-2 text-sm font-medium text-ink-soft underline underline-offset-4 hover:text-ink">
+                  Clear filters
                 </button>
               )}
             </div>
           </div>
 
-          {articlesLoading ? (
-            <div className="py-16 text-center">
-              <Activity className="w-7 h-7 text-ink animate-spin mx-auto mb-3" />
-              <p className="font-mono text-xs uppercase tracking-wide text-ink-soft">Loading articles&hellip;</p>
-            </div>
-          ) : articles.length === 0 ? (
-            <div className="py-16 text-center">
-              <Newspaper className="w-9 h-9 text-ink-faint mx-auto mb-3" />
-              <p className="text-ink-soft">
-                {hasActiveFilters ? 'No articles match your filters.' : 'No articles yet — run the Python analyzer to populate data.'}
+          <div className="mt-6" aria-busy={articlesQuery.loading}>
+            {articlesQuery.error ? (
+              <div role="alert" className="py-12">
+                <p className="text-ink-soft">{articlesQuery.error}</p>
+                <button onClick={retry} className={`${BUTTON_PRIMARY} mt-4`}>Try again</button>
+              </div>
+            ) : !articlesQuery.data && articlesQuery.loading ? (
+              <p className="py-12 text-ink-soft">Loading articles&hellip;</p>
+            ) : articles.length === 0 ? (
+              <p className="py-12 text-ink-soft">
+                {hasActiveFilters ? 'No articles match your filters.' : 'No articles yet. Run the Python analyzer to populate data.'}
               </p>
-            </div>
-          ) : (
-            <>
-              <div className="divide-y divide-rule">
-                {articles.map((article, idx) => {
-                  const biasDirection = article.bias?.direction || 'unknown';
-                  const borderColor = COLORS[biasDirection] || COLORS.unknown;
-                  const biasStrength = article.bias?.strength || 0;
-                  const publishedDate = article.publishedAt
-                    ? new Date(article.publishedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
-                    : null;
-
-                  return (
-                    <div key={article._id || idx} className="border-l-4 pl-4 pr-2 py-4 hover:bg-paper transition" style={{ borderColor }}>
-                      <div className="flex items-start justify-between gap-4">
-                        <div className="flex-1 min-w-0">
-                          <a
-                            href={article.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="font-display text-lg font-semibold text-ink hover:italic block mb-1.5 leading-snug"
-                          >
-                            {article.title}
-                          </a>
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] uppercase tracking-wide text-ink-soft">
-                            <span className="font-semibold text-ink">{article.source?.name || 'Unknown'}</span>
-                            {publishedDate && <span>{publishedDate}</span>}
-                            <span>Sentiment: {article.sentiment?.overall || 'N/A'}</span>
-                          </div>
-                          <div className="mt-2.5 flex items-center gap-2 max-w-[220px]">
-                            <div className="flex-1 h-1.5 bg-paper border border-ink overflow-hidden">
-                              <div
-                                className="h-full"
-                                style={{ width: `${Math.min(biasStrength, 1) * 100}%`, backgroundColor: borderColor }}
-                              />
-                            </div>
-                            <span className="font-mono text-[11px] text-ink-faint whitespace-nowrap">{biasStrength.toFixed(2)}</span>
-                          </div>
-                        </div>
-                        <span
-                          className="px-3 py-1 font-mono text-[11px] font-medium uppercase tracking-wide border whitespace-nowrap"
-                          style={{ borderColor, color: borderColor }}
+            ) : (
+              <>
+                <ul className={`divide-y divide-rule border-y border-rule transition-opacity ${articlesQuery.loading ? 'opacity-60' : ''}`}>
+                  {articles.map((article) => {
+                    const direction = article.bias?.direction || 'unknown';
+                    const strength = article.bias?.strength || 0;
+                    const publishedDate = article.publishedAt
+                      ? new Date(article.publishedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+                      : null;
+                    return (
+                      <li key={article._id || article.url} className="py-5">
+                        <a
+                          href={article.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-display text-xl font-semibold leading-snug underline-offset-4 hover:underline"
                         >
-                          {biasDirection}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+                          {article.title}
+                        </a>
+                        <p className="mt-1 text-sm text-ink-soft">
+                          <span className="font-semibold text-ink">{article.source?.name || 'Unknown source'}</span>
+                          {publishedDate && <> &middot; {publishedDate}</>}
+                          {' '}&middot; Sentiment: {article.sentiment?.overall || 'not available'}
+                        </p>
+                        <p className="mt-2 flex items-center gap-3 text-sm">
+                          <span className="font-semibold capitalize" style={{ color: leanTextColor(direction) }}>{direction}</span>
+                          <span aria-hidden="true" className="h-1.5 w-28 overflow-hidden rounded-full bg-rule">
+                            <span className="block h-full" style={{ width: `${Math.min(strength, 1) * 100}%`, backgroundColor: COLORS[direction] || COLORS.unknown }} />
+                          </span>
+                          <span className="tabular-nums text-ink-soft">Strength {strength.toFixed(2)}</span>
+                        </p>
+                      </li>
+                    );
+                  })}
+                </ul>
 
-              <div className="flex items-center justify-between mt-6 pt-4 border-t border-rule">
-                <p className="font-mono text-xs text-ink-soft">
-                  Showing {page * ARTICLES_PER_PAGE + 1}-{Math.min((page + 1) * ARTICLES_PER_PAGE, totalArticles)} of {totalArticles}
-                </p>
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => setPage(p => Math.max(0, p - 1))}
-                    disabled={page === 0}
-                    className="p-2 border-2 border-ink disabled:opacity-30 disabled:cursor-not-allowed hover:bg-ink hover:text-paper-raised transition"
-                  >
-                    <ChevronLeft className="w-4 h-4" />
-                  </button>
-                  <span className="font-mono text-xs text-ink-soft">Page {page + 1} of {totalPages}</span>
-                  <button
-                    onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))}
-                    disabled={page >= totalPages - 1}
-                    className="p-2 border-2 border-ink disabled:opacity-30 disabled:cursor-not-allowed hover:bg-ink hover:text-paper-raised transition"
-                  >
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            </>
-          )}
-        </div>
+                <nav aria-label="Article pages" className="mt-6 flex flex-wrap items-center justify-between gap-4">
+                  <p className="text-sm text-ink-soft">
+                    Showing {page * ARTICLES_PER_PAGE + 1}&ndash;{Math.min((page + 1) * ARTICLES_PER_PAGE, totalArticles)} of {totalArticles}
+                  </p>
+                  <div className="flex items-center gap-3">
+                    <button onClick={() => setPage((p) => Math.max(0, p - 1))} disabled={page === 0} className={BUTTON_QUIET}>
+                      <ChevronLeft className="h-4 w-4" aria-hidden="true" /> Previous
+                    </button>
+                    <span className="text-sm text-ink-soft">Page {page + 1} of {totalPages}</span>
+                    <button onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))} disabled={page >= totalPages - 1} className={BUTTON_QUIET}>
+                      Next <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                </nav>
+              </>
+            )}
+          </div>
+        </section>
+
+        <footer className="mt-24 max-w-2xl border-t border-rule pt-6 text-sm text-ink-soft">
+          Lean is estimated by matching language patterns in each article&rsquo;s title and opening text (the first 80 words), and sentiment comes from a language model. Treat both as signals about wording, not verdicts on a source&rsquo;s accuracy.
+        </footer>
       </main>
     </div>
   );

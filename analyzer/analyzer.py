@@ -22,6 +22,12 @@ if hasattr(sys.stdout, 'reconfigure'):
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
+# `requests` has no default timeout, so a stalled connection (an upstream API
+# hiccup, a Render free-tier cold start) would hang the scheduled job for hours.
+REQUEST_TIMEOUT_SECONDS = 30
+# The backend may be cold-starting on a free plan; give the first sync more room.
+SYNC_TIMEOUT_SECONDS = 90
+
 # Shared .env lives at the repo root (also read by the backend/ Node server
 # and the frontend), not inside analyzer/ - point dotenv at it explicitly so
 # this works regardless of the process's cwd.
@@ -55,7 +61,7 @@ class GNewsCollector:
             params["to"] = to_date
         
         try:
-            response = requests.get(url, params=params)
+            response = requests.get(url, params=params, timeout=REQUEST_TIMEOUT_SECONDS)
             if response.status_code == 200:
                 data = response.json()
                 print(f"✓ Fetched {len(data.get('articles', []))} articles for '{query}'")
@@ -82,7 +88,7 @@ class GNewsCollector:
         }
         
         try:
-            response = requests.get(url, params=params)
+            response = requests.get(url, params=params, timeout=REQUEST_TIMEOUT_SECONDS)
             if response.status_code == 200:
                 data = response.json()
                 print(f"✓ Fetched {len(data.get('articles', []))} headlines in '{category}'")
@@ -128,7 +134,7 @@ class NYTArchiveCollector:
     def get_archive(self, year: int, month: int) -> List[Dict]:
         url = f"{self.base_url}/{year}/{month}.json"
         try:
-            response = requests.get(url, params={"api-key": self.api_key})
+            response = requests.get(url, params={"api-key": self.api_key}, timeout=REQUEST_TIMEOUT_SECONDS)
             if response.status_code == 200:
                 docs = response.json().get('response', {}).get('docs', [])
                 print(f"✓ Fetched {len(docs)} NYT articles for {year}-{month:02d}")
@@ -212,7 +218,7 @@ class GuardianCollector:
         }
 
         try:
-            response = requests.get(url, params=params)
+            response = requests.get(url, params=params, timeout=REQUEST_TIMEOUT_SECONDS)
             if response.status_code == 200:
                 results = response.json().get('response', {}).get('results', [])
                 print(f"✓ Fetched {len(results)} Guardian articles for '{query}'")
@@ -272,6 +278,39 @@ def clean_article_text(text: Optional[str]) -> str:
     text = GNEWS_TRUNCATION_RE.sub('', text)
     text = WHITESPACE_RE.sub(' ', text).strip()
     return text
+
+
+# Every source is scored on the same leading window of text. Sources differ
+# wildly in how much text their API returns (Guardian: full body, ~1,700 words;
+# NYT/GNews: ~50-65 word snippets), and regex pattern hits grow with length, so
+# scoring whatever each API happens to hand back made "source lean" partly a
+# measure of text length rather than of the source.
+SCORING_WORD_CAP = 80
+SENTENCE_SPLIT_RE = re.compile(r'(?<=[.!?])\s+')
+
+
+def build_scoring_text(title: Optional[str], description: Optional[str], content: Optional[str],
+                       word_cap: int = SCORING_WORD_CAP) -> str:
+    """
+    Build the text used for sentiment + bias scoring: title, description, then
+    content, with repeated sentences dropped (the NYT mapper emits the abstract
+    in both `description` and `content`, which double-counted its matches),
+    truncated to `word_cap` words so every source is scored on a comparable window.
+    """
+    seen = set()
+    words: List[str] = []
+    for part in (title, clean_article_text(description), clean_article_text(content)):
+        if not part:
+            continue
+        for sentence in SENTENCE_SPLIT_RE.split(part):
+            key = WHITESPACE_RE.sub(' ', sentence).strip().lower()
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            words.extend(sentence.split())
+            if len(words) >= word_cap:
+                return ' '.join(words[:word_cap])
+    return ' '.join(words)
 
 
 def is_low_quality_article(article: Dict, min_words: int = 25) -> Optional[str]:
@@ -568,36 +607,15 @@ class PoliticalBiasAnalyzer:
         """
         Analyze a single article from GNews with enhanced bias detection
         """
-        # Combine title, description, and content for analysis. Content/description
-        # from GNews often end with a truncation artifact like "... [1234 chars]" -
-        # strip that out so it doesn't get treated as article text.
-        text_parts = []
-        if article.get('title'):
-            text_parts.append(article['title'])
-        if article.get('description'):
-            text_parts.append(clean_article_text(article['description']))
-        if article.get('content'):
-            text_parts.append(clean_article_text(article['content']))
+        # Same leading window of title/description/content for every source (see
+        # build_scoring_text). GNews truncation artifacts like "... [1234 chars]"
+        # are stripped inside it.
+        combined_text = build_scoring_text(
+            article.get('title'), article.get('description'), article.get('content')
+        )
 
-        combined_text = " ".join(p for p in text_parts if p)
-        
         sentiment = self.analyze_sentiment(combined_text)
         bias = self.detect_political_bias(combined_text)
-        
-        # REFINED: Only boost if truly ambiguous (neutral with very weak indicators)
-        sentiment_strength = max(sentiment['positive'], sentiment['negative']) - sentiment['neutral']
-        
-        if (sentiment_strength > 0.4 and 
-            bias['direction'] == 'neutral' and 
-            bias['strength'] < 0.3 and
-            (bias['liberalScore'] != 0 or bias['conservativeScore'] != 0)):
-            # Strong sentiment + weak neutral classification + some bias signals = reclassify
-            if abs(bias['liberalScore']) > abs(bias['conservativeScore']):
-                bias['direction'] = 'liberal' if bias['liberalScore'] > 0 else 'conservative'
-                bias['strength'] = 0.35
-            elif abs(bias['conservativeScore']) > abs(bias['liberalScore']):
-                bias['direction'] = 'conservative' if bias['conservativeScore'] > 0 else 'liberal'
-                bias['strength'] = 0.35
         
         return {
             'title': article.get('title', ''),
@@ -634,7 +652,8 @@ class BackendSync:
             response = requests.post(
                 f"{self.backend_url}/api/articles/analyzed",
                 json=article_data,
-                headers=headers
+                headers=headers,
+                timeout=SYNC_TIMEOUT_SECONDS
             )
             
             if response.status_code == 201:
@@ -652,7 +671,9 @@ class BackendSync:
         Trigger stats aggregation on backend
         """
         try:
-            response = requests.post(f"{self.backend_url}/api/stats/update")
+            response = requests.post(f"{self.backend_url}/api/stats/update", timeout=SYNC_TIMEOUT_SECONDS)
+            if response.status_code != 200:
+                print(f"✗ Stats update failed: {response.status_code}")
             return response.status_code == 200
         except Exception as e:
             print(f"✗ Stats update error: {e}")
@@ -678,7 +699,7 @@ def main():
     if not GNEWS_API_KEY and not NYT_API_KEY and not GUARDIAN_API_KEY:
         print("❌ ERROR: no news source API keys found in environment variables!")
         print("Set at least one of GNEWS_API_KEY, NYT_API_KEY, GUARDIAN_API_KEY in .env")
-        return
+        sys.exit(1)
 
     # Political topics to search (GNews + Guardian, which are query-based)
     SEARCH_QUERIES = [
@@ -728,8 +749,8 @@ def main():
     print(f"\nTotal articles collected: {len(articles)}")
 
     if len(articles) == 0:
-        print("No articles fetched. Exiting...")
-        return
+        print("No articles fetched from any source (quota exhausted or APIs down?). Exiting with failure...")
+        sys.exit(1)
 
     print("\n[2/5] Filtering out duplicates and low-quality articles...")
     articles = deduplicate_articles(articles)
@@ -783,6 +804,11 @@ def main():
         time.sleep(0.1)  # Rate limiting
     
     print(f"\nSuccessfully synced {success_count}/{len(analyzed_articles)} articles")
+    if success_count == 0:
+        # Nothing reached the backend (wrong BACKEND_URL / INTERNAL_API_KEY,
+        # backend down). Fail loudly so the scheduled run shows red.
+        print("❌ No articles were synced to the backend - exiting with failure.")
+        sys.exit(1)
 
     print("\n[5/5] Updating statistics...")
     backend.trigger_stats_update()

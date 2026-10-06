@@ -50,6 +50,18 @@ npm run dev                                 # frontend dashboard
 python analyzer/analyzer.py                 # fetch + analyze articles
 ```
 
+## Testing
+
+CI (`.github/workflows/ci.yml`) runs all of this on every push and pull request.
+
+```bash
+npm run lint && npm test              # frontend: lint, design-token/contrast + chart tests
+cd backend && npm test                # API, against a disposable in-memory MongoDB
+pip install -r analyzer/requirements-test.txt && pytest analyzer/tests   # analyzer (model is stubbed)
+```
+
+UI conventions (palette, type, spacing, structure rules) are documented in [DESIGN.md](DESIGN.md).
+
 ## Deploying
 
 Recommended stack: **MongoDB Atlas** (free tier) for the database, **Vercel** for the frontend, **Render** for the backend, and a **GitHub Actions cron job** to refresh data on a schedule (the analyzer is too heavy/slow for Vercel's serverless functions). Config files for all four are already in the repo (`render.yaml`, `vercel.json`, `.github/workflows/run-analyzer.yml`) - what's left is account-side setup:
