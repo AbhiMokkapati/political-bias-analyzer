@@ -159,3 +159,36 @@ def test_low_quality_filter_rejects_thin_articles(module):
     thin = {**good_article(), 'description': 'too short', 'content': ''}
     assert module.is_low_quality_article(thin) is not None
     assert module.is_low_quality_article(good_article()) is None
+
+
+# --------------------------------------------------------------------------
+# Same scoring window for every source (cross-source comparability)
+# --------------------------------------------------------------------------
+
+def test_scoring_text_is_capped_so_long_articles_are_not_scored_on_more_text(module):
+    long_body = ' '.join(f'w{i}' for i in range(2000))
+    text = module.build_scoring_text('Headline', 'A short description.', long_body)
+    assert len(text.split()) == module.SCORING_WORD_CAP
+
+
+def test_indicators_past_the_window_do_not_count(bias_analyzer):
+    base = {**good_article(), 'description': FILLER, 'content': FILLER}
+    short = bias_analyzer.analyze_article(base)
+    # A long Guardian-style body with partisan phrases far beyond the window must
+    # score the same as the short snippet whose leading text is identical.
+    long_tail = ' '.join(['voting rights and tax cuts and radical left'] * 60)
+    long = bias_analyzer.analyze_article({**base, 'content': FILLER + ' ' + long_tail})
+    assert long['bias'] == short['bias']
+    assert long['bias']['direction'] == 'neutral'
+
+
+def test_duplicated_abstract_is_not_double_counted(module):
+    # The NYT mapper puts the abstract in both description and content.
+    abstract = 'Lawmakers debated voting rights on Tuesday.'
+    text = module.build_scoring_text('Senate debate', abstract, abstract + ' ' + abstract)
+    assert text.lower().count('voting rights') == 1
+
+
+def test_short_articles_are_scored_in_full(module):
+    text = module.build_scoring_text('Title here', 'One short description sentence.', 'Another sentence follows.')
+    assert text == 'Title here One short description sentence. Another sentence follows.'

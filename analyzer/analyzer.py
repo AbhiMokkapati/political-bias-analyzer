@@ -280,6 +280,39 @@ def clean_article_text(text: Optional[str]) -> str:
     return text
 
 
+# Every source is scored on the same leading window of text. Sources differ
+# wildly in how much text their API returns (Guardian: full body, ~1,700 words;
+# NYT/GNews: ~50-65 word snippets), and regex pattern hits grow with length, so
+# scoring whatever each API happens to hand back made "source lean" partly a
+# measure of text length rather than of the source.
+SCORING_WORD_CAP = 80
+SENTENCE_SPLIT_RE = re.compile(r'(?<=[.!?])\s+')
+
+
+def build_scoring_text(title: Optional[str], description: Optional[str], content: Optional[str],
+                       word_cap: int = SCORING_WORD_CAP) -> str:
+    """
+    Build the text used for sentiment + bias scoring: title, description, then
+    content, with repeated sentences dropped (the NYT mapper emits the abstract
+    in both `description` and `content`, which double-counted its matches),
+    truncated to `word_cap` words so every source is scored on a comparable window.
+    """
+    seen = set()
+    words: List[str] = []
+    for part in (title, clean_article_text(description), clean_article_text(content)):
+        if not part:
+            continue
+        for sentence in SENTENCE_SPLIT_RE.split(part):
+            key = WHITESPACE_RE.sub(' ', sentence).strip().lower()
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            words.extend(sentence.split())
+            if len(words) >= word_cap:
+                return ' '.join(words[:word_cap])
+    return ' '.join(words)
+
+
 def is_low_quality_article(article: Dict, min_words: int = 25) -> Optional[str]:
     """
     Returns a reason string if the article should be filtered out, else None.
@@ -574,19 +607,13 @@ class PoliticalBiasAnalyzer:
         """
         Analyze a single article from GNews with enhanced bias detection
         """
-        # Combine title, description, and content for analysis. Content/description
-        # from GNews often end with a truncation artifact like "... [1234 chars]" -
-        # strip that out so it doesn't get treated as article text.
-        text_parts = []
-        if article.get('title'):
-            text_parts.append(article['title'])
-        if article.get('description'):
-            text_parts.append(clean_article_text(article['description']))
-        if article.get('content'):
-            text_parts.append(clean_article_text(article['content']))
+        # Same leading window of title/description/content for every source (see
+        # build_scoring_text). GNews truncation artifacts like "... [1234 chars]"
+        # are stripped inside it.
+        combined_text = build_scoring_text(
+            article.get('title'), article.get('description'), article.get('content')
+        )
 
-        combined_text = " ".join(p for p in text_parts if p)
-        
         sentiment = self.analyze_sentiment(combined_text)
         bias = self.detect_political_bias(combined_text)
         
