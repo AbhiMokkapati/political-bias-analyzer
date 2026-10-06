@@ -60,6 +60,13 @@ app.use(rateLimit({
 // shows) or spam GNews search through the server using our API key/quota.
 const INTERNAL_API_KEY = process.env.INTERNAL_API_KEY;
 if (!INTERNAL_API_KEY) {
+  // Fail closed in production: with no key the protected routes are open to
+  // anyone (forged articles, spent GNews quota), so refuse to boot instead of
+  // serving that. Local development keeps the warn-and-allow fallback.
+  if (process.env.NODE_ENV === 'production') {
+    console.error('❌ INTERNAL_API_KEY is not set. Refusing to start in production with unauthenticated /api/articles/analyzed and /api/fetch/* routes.');
+    process.exit(1);
+  }
   console.warn('⚠️  INTERNAL_API_KEY is not set - /api/articles/analyzed and /api/fetch/* are UNAUTHENTICATED. Set INTERNAL_API_KEY in .env before deploying publicly.');
 }
 

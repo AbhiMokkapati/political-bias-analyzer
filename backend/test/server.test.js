@@ -4,6 +4,8 @@
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { MongoMemoryServer } = require('mongodb-memory-server');
+const { spawnSync } = require('node:child_process');
+const path = require('node:path');
 
 const INTERNAL_KEY = 'test-internal-key';
 const FAKE_GNEWS_KEY = 'FAKE_GNEWS_SECRET_DO_NOT_LEAK';
@@ -219,4 +221,22 @@ test('every route not on the public allow-list rejects anonymous callers', async
     if (res.status !== 401) unprotected.push(`${method} ${path} -> ${res.status}`);
   }
   assert.deepEqual(unprotected, []);
+});
+
+test('production refuses to boot without INTERNAL_API_KEY; development still boots', () => {
+  const run = (nodeEnv) => spawnSync(process.execPath, ['server.js'], {
+    cwd: path.join(__dirname, '..'),
+    // An empty string counts as "set" to dotenv, so the repo-root .env cannot
+    // supply a key behind our back.
+    env: { ...process.env, NODE_ENV: nodeEnv, INTERNAL_API_KEY: '', PORT: '0', MONGODB_URI: 'mongodb://127.0.0.1:1/none' },
+    encoding: 'utf8',
+    timeout: 2500
+  });
+  const prod = run('production');
+  assert.equal(prod.status, 1);
+  assert.match(prod.stderr, /Refusing to start/);
+  // Development: the process keeps running (spawnSync kills it at the timeout).
+  const dev = run('development');
+  assert.notEqual(dev.status, 1);
+  assert.match(dev.stdout + dev.stderr, /UNAUTHENTICATED/);
 });
