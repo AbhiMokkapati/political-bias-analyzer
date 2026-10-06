@@ -23,7 +23,25 @@ export default defineConfig([
       },
     },
     rules: {
-      'no-unused-vars': ['error', { varsIgnorePattern: '^[A-Z_]' }],
+      // argsIgnorePattern too: `({ icon: Icon })` is used as <Icon /> in JSX,
+      // which core no-unused-vars can't see.
+      'no-unused-vars': ['error', { varsIgnorePattern: '^[A-Z_]', argsIgnorePattern: '^[A-Z_]' }],
+    },
+  },
+  {
+    // Node-side code: the Express backend (CommonJS), the launcher and the
+    // build configs. These were being linted with browser globals, so every
+    // `process`/`require`/`Buffer` reference was reported as undefined.
+    files: ['backend/**/*.js'],
+    languageOptions: {
+      globals: globals.node,
+      sourceType: 'commonjs',
+    },
+  },
+  {
+    files: ['scripts/**/*.js', '*.config.js', 'chartData.test.js'],
+    languageOptions: {
+      globals: globals.node,
     },
   },
 ])

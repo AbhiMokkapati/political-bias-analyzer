@@ -1,23 +1,11 @@
 // src/App.jsx - Dashboard with real API integration
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { BarChart, Bar, PieChart, Pie, Cell, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import { TrendingUp, Newspaper, Activity, Target, RefreshCw, AlertCircle, Search, ChevronLeft, ChevronRight, X } from 'lucide-react';
+import { COLORS, biasPieData, showTimelineDots } from './chartData.js';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001/api';
-
-// Bias (liberal/conservative) is a diverging pair with a neutral ink-adjacent
-// midpoint; sentiment reuses the same neutral but its own good/serious pair
-// so it never visually collides with the bias colors when both charts are
-// on screen together. Treated as real newsprint ink, not pastel SaaS tints.
-const COLORS = {
-  liberal: '#2547c9',
-  conservative: '#b5342a',
-  neutral: '#8c8570',
-  unknown: '#c9c0a4',
-  positive: '#3f6b1f',
-  negative: '#b5591f'
-};
 
 // Classifies a source's average bias score using the same thresholds
 // everywhere it's shown, so the dashboard never disagrees with itself.
@@ -92,7 +80,8 @@ const Dashboard = () => {
   const [totalArticles, setTotalArticles] = useState(0);
   const [loading, setLoading] = useState(true);
   const [articlesLoading, setArticlesLoading] = useState(false);
-  const [error, setError] = useState(null);
+  const [articlesError, setArticlesError] = useState(null);
+const [error, setError] = useState(null);
   const [dateRange, setDateRange] = useState('7');
   const [refreshing, setRefreshing] = useState(false);
 
@@ -103,18 +92,26 @@ const Dashboard = () => {
   const [sentimentFilter, setSentimentFilter] = useState('');
   const [page, setPage] = useState(0);
 
-  // Fetch dashboard stats (separate from the article list so filtering/paging
+  // Monotonic request ids: when filters/pages/ranges change quickly, an older
+  // (slower) response must not overwrite the result of the newer request.
+  const statsRequestId = useRef(0);
+  const articlesRequestId = useRef(0);
+
+  // Fetch dashboard stats(separate from the article list so filtering/paging
   // articles doesn't re-fetch and re-render the charts)
   const fetchStats = async (days = '7') => {
+    const requestId = ++statsRequestId.current;
     try {
       setLoading(true);
       setError(null);
       const statsRes = await axios.get(`${API_BASE_URL}/stats/dashboard?days=${days}`);
+      if (requestId !== statsRequestId.current) return;
       if (statsRes.data.success) {
         setStats(statsRes.data.data);
       }
       setLoading(false);
     } catch (err) {
+      if (requestId !== statsRequestId.current) return;
       console.error('Error fetching stats:', err);
       setError(err.response?.data?.error || 'Failed to fetch data. Make sure the backend is running.');
       setLoading(false);
@@ -123,8 +120,10 @@ const Dashboard = () => {
 
   // Fetch the (filtered, paginated) article list
   const fetchArticles = async () => {
+    const requestId = ++articlesRequestId.current;
     try {
       setArticlesLoading(true);
+      setArticlesError(null);
       const params = {
         limit: ARTICLES_PER_PAGE,
         skip: page * ARTICLES_PER_PAGE
@@ -134,13 +133,18 @@ const Dashboard = () => {
       if (sentimentFilter) params.sentiment = sentimentFilter;
 
       const articlesRes = await axios.get(`${API_BASE_URL}/articles`, { params });
+      if (requestId !== articlesRequestId.current) return;
       if (articlesRes.data.success) {
         setArticles(articlesRes.data.articles);
         setTotalArticles(articlesRes.data.total || 0);
       }
       setArticlesLoading(false);
     } catch (err) {
+      if (requestId !== articlesRequestId.current) return;
       console.error('Error fetching articles:', err);
+      // Without this the list fell through to "No articles yet", which reads as
+      // an empty dataset rather than a failed request.
+      setArticlesError(err.response?.data?.error || 'Could not load articles.');
       setArticlesLoading(false);
     }
   };
@@ -249,6 +253,7 @@ const Dashboard = () => {
             <div className="flex gap-3">
               <select
                 value={dateRange}
+                aria-label="Date range"
                 onChange={(e) => setDateRange(e.target.value)}
                 className="font-mono text-xs uppercase tracking-wide px-4 py-2.5 border-2 border-ink bg-paper-raised text-ink focus:outline-none focus:ring-2 focus:ring-ink"
               >
@@ -310,12 +315,7 @@ const Dashboard = () => {
               <ResponsiveContainer width="100%" height={300}>
                 <PieChart>
                   <Pie
-                    data={[
-                      { name: 'Liberal', value: stats.biasBreakdown.liberal },
-                      { name: 'Conservative', value: stats.biasBreakdown.conservative },
-                      { name: 'Neutral', value: stats.biasBreakdown.neutral },
-                      { name: 'Unknown', value: stats.biasBreakdown.unknown || 0 }
-                    ].filter(d => d.value > 0)}
+                    data={biasPieData(stats.biasBreakdown)}
                     cx="50%"
                     cy="50%"
                     labelLine={false}
@@ -323,10 +323,9 @@ const Dashboard = () => {
                     outerRadius={100}
                     dataKey="value"
                   >
-                    <Cell fill={COLORS.liberal} />
-                    <Cell fill={COLORS.conservative} />
-                    <Cell fill={COLORS.neutral} />
-                    <Cell fill={COLORS.unknown} />
+                    {biasPieData(stats.biasBreakdown).map((slice) => (
+                      <Cell key={slice.name} fill={slice.fill} />
+                    ))}
                   </Pie>
                   <Legend />
                   <Tooltip />
@@ -371,9 +370,9 @@ const Dashboard = () => {
                 <YAxis tickLine={false} axisLine={{ stroke: '#1c1a15' }} allowDecimals={false} />
                 <Tooltip />
                 <Legend />
-                <Line type="monotone" dataKey="liberal" stroke={COLORS.liberal} strokeWidth={2} dot={false} />
-                <Line type="monotone" dataKey="conservative" stroke={COLORS.conservative} strokeWidth={2} dot={false} />
-                <Line type="monotone" dataKey="neutral" stroke={COLORS.neutral} strokeWidth={2} dot={false} />
+                <Line type="monotone" dataKey="liberal" stroke={COLORS.liberal} strokeWidth={2} dot={showTimelineDots(stats.timeline)} />
+                <Line type="monotone" dataKey="conservative" stroke={COLORS.conservative} strokeWidth={2} dot={showTimelineDots(stats.timeline)} />
+                <Line type="monotone" dataKey="neutral" stroke={COLORS.neutral} strokeWidth={2} dot={showTimelineDots(stats.timeline)} />
               </LineChart>
             </ResponsiveContainer>
           </div>
@@ -427,6 +426,7 @@ const Dashboard = () => {
                 <input
                   type="text"
                   value={searchInput}
+                  aria-label="Search article titles"
                   onChange={(e) => setSearchInput(e.target.value)}
                   placeholder="Search titles..."
                   className="pl-9 pr-3 py-2 border-2 border-ink bg-paper text-sm focus:outline-none focus:ring-2 focus:ring-ink w-full sm:w-56"
@@ -435,6 +435,7 @@ const Dashboard = () => {
 
               <select
                 value={biasFilter}
+                aria-label="Filter by bias"
                 onChange={(e) => { setBiasFilter(e.target.value); setPage(0); }}
                 className="px-3 py-2 border-2 border-ink bg-paper font-mono text-xs uppercase tracking-wide focus:outline-none focus:ring-2 focus:ring-ink"
               >
@@ -446,6 +447,7 @@ const Dashboard = () => {
 
               <select
                 value={sentimentFilter}
+                aria-label="Filter by sentiment"
                 onChange={(e) => { setSentimentFilter(e.target.value); setPage(0); }}
                 className="px-3 py-2 border-2 border-ink bg-paper font-mono text-xs uppercase tracking-wide focus:outline-none focus:ring-2 focus:ring-ink"
               >
@@ -470,6 +472,17 @@ const Dashboard = () => {
             <div className="py-16 text-center">
               <Activity className="w-7 h-7 text-ink animate-spin mx-auto mb-3" />
               <p className="font-mono text-xs uppercase tracking-wide text-ink-soft">Loading articles&hellip;</p>
+            </div>
+          ) : articlesError ? (
+            <div className="py-16 text-center">
+              <AlertCircle className="w-9 h-9 mx-auto mb-3" style={{ color: COLORS.conservative }} />
+              <p className="text-ink-soft mb-4">{articlesError}</p>
+              <button
+                onClick={fetchArticles}
+                className="font-mono text-xs uppercase tracking-wide px-4 py-2 bg-ink text-paper-raised hover:bg-ink-soft transition"
+              >
+                Retry
+              </button>
             </div>
           ) : articles.length === 0 ? (
             <div className="py-16 text-center">
@@ -536,6 +549,7 @@ const Dashboard = () => {
                   <button
                     onClick={() => setPage(p => Math.max(0, p - 1))}
                     disabled={page === 0}
+                    aria-label="Previous page"
                     className="p-2 border-2 border-ink disabled:opacity-30 disabled:cursor-not-allowed hover:bg-ink hover:text-paper-raised transition"
                   >
                     <ChevronLeft className="w-4 h-4" />
@@ -544,6 +558,7 @@ const Dashboard = () => {
                   <button
                     onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))}
                     disabled={page >= totalPages - 1}
+                    aria-label="Next page"
                     className="p-2 border-2 border-ink disabled:opacity-30 disabled:cursor-not-allowed hover:bg-ink hover:text-paper-raised transition"
                   >
                     <ChevronRight className="w-4 h-4" />
