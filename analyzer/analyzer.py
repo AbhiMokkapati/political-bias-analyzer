@@ -617,21 +617,6 @@ class PoliticalBiasAnalyzer:
         sentiment = self.analyze_sentiment(combined_text)
         bias = self.detect_political_bias(combined_text)
         
-        # REFINED: Only boost if truly ambiguous (neutral with very weak indicators)
-        sentiment_strength = max(sentiment['positive'], sentiment['negative']) - sentiment['neutral']
-        
-        if (sentiment_strength > 0.4 and 
-            bias['direction'] == 'neutral' and 
-            bias['strength'] < 0.3 and
-            (bias['liberalScore'] != 0 or bias['conservativeScore'] != 0)):
-            # Strong sentiment + weak neutral classification + some bias signals = reclassify
-            if abs(bias['liberalScore']) > abs(bias['conservativeScore']):
-                bias['direction'] = 'liberal' if bias['liberalScore'] > 0 else 'conservative'
-                bias['strength'] = 0.35
-            elif abs(bias['conservativeScore']) > abs(bias['liberalScore']):
-                bias['direction'] = 'conservative' if bias['conservativeScore'] > 0 else 'liberal'
-                bias['strength'] = 0.35
-        
         return {
             'title': article.get('title', ''),
             'description': article.get('description', ''),
