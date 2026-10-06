@@ -13,6 +13,11 @@ require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 
 const app = express();
 
+// The backend runs behind a single reverse proxy (Render). Without this,
+// req.ip is the proxy's address for every request, so the global rate limiter
+// below would put all visitors (and the analyzer) in one shared bucket.
+app.set('trust proxy', 1);
+
 app.use(helmet());
 app.disable('x-powered-by');
 
@@ -70,8 +75,23 @@ function requireInternalKey(req, res, next) {
   next();
 }
 
+// Log only the message/status, never the raw error object: axios errors embed
+// the full request config and URL, which includes the GNews `apikey` query
+// param, and Render's log stream is readable by far more people than the secret.
 function logServerError(label, error) {
-  console.error(`${label}:`, error);
+  const status = error?.response?.status;
+  console.error(`${label}: ${error?.message || error}${status ? ` (upstream status ${status})` : ''}`);
+}
+
+// Query params can arrive as arrays/objects (?source[$ne]=x), which Mongoose
+// would pass through as query operators. Only plain strings are valid filters.
+function asString(value) {
+  return typeof value === 'string' ? value : undefined;
+}
+
+function parseDate(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
 }
 
 // MongoDB Connection
@@ -217,8 +237,13 @@ app.post('/api/articles/analyzed', requireInternalKey, async (req, res) => {
   try {
     const articleData = req.body;
 
-    if (!articleData.title || !articleData.url) {
+    if (typeof articleData.title !== 'string' || typeof articleData.url !== 'string' || !articleData.title || !articleData.url) {
       return res.status(400).json({ success: false, error: 'Article must include a title and url' });
+    }
+
+    const publishedAt = parseDate(articleData.publishedAt);
+    if (!publishedAt) {
+      return res.status(400).json({ success: false, error: 'Article must include a valid publishedAt date' });
     }
 
     // Upsert on url so re-running the analyzer (e.g. GNews returning the same
@@ -232,7 +257,7 @@ app.post('/api/articles/analyzed', requireInternalKey, async (req, res) => {
         content: articleData.content,
         url: articleData.url,
         source: articleData.source,
-        publishedAt: new Date(articleData.publishedAt),
+        publishedAt,
         image: articleData.image,
         sentiment: articleData.sentiment,
         bias: articleData.bias,
@@ -261,8 +286,8 @@ async function updateDailyStats() {
   
   const articles = await Article.find({
     analyzedAt: { $gte: today }
-  });
-  
+  }).select('sentiment bias source').lean();
+
   if (articles.length === 0) return;
   
   const sentimentBreakdown = {
@@ -283,12 +308,12 @@ async function updateDailyStats() {
   
   articles.forEach(article => {
     // Sentiment
-    if (article.sentiment?.overall) {
+    if (article.sentiment?.overall in sentimentBreakdown) {
       sentimentBreakdown[article.sentiment.overall]++;
     }
-    
+
     // Bias
-    if (article.bias?.direction) {
+    if (article.bias?.direction in biasBreakdown) {
       biasBreakdown[article.bias.direction]++;
       totalBiasScore += Math.abs(article.bias.strength || 0);
     }
@@ -364,16 +389,17 @@ function escapeRegExp(str) {
 // Get analyzed articles
 app.get('/api/articles', async (req, res) => {
   try {
-    const {
-      limit = 50,
-      skip = 0,
-      source,
-      biasDirection,
-      sentiment,
-      startDate,
-      endDate,
-      search
-    } = req.query;
+    const { limit = 50, skip = 0, startDate, endDate } = req.query;
+
+    for (const key of ['source', 'biasDirection', 'sentiment', 'search']) {
+      if (req.query[key] !== undefined && typeof req.query[key] !== 'string') {
+        return res.status(400).json({ success: false, error: `${key} must be a single string` });
+      }
+    }
+    const source = asString(req.query.source);
+    const biasDirection = asString(req.query.biasDirection);
+    const sentiment = asString(req.query.sentiment);
+    const search = asString(req.query.search);
 
     // Clamp to sane bounds - unbounded limit/skip values let a caller force
     // the server to load and serialize the entire collection in one request.
@@ -388,9 +414,14 @@ app.get('/api/articles', async (req, res) => {
     if (search) query.title = { $regex: escapeRegExp(search), $options: 'i' };
 
     if (startDate || endDate) {
+      const from = startDate ? parseDate(startDate) : null;
+      const to = endDate ? parseDate(endDate) : null;
+      if ((startDate && !from) || (endDate && !to)) {
+        return res.status(400).json({ success: false, error: 'startDate/endDate must be valid dates' });
+      }
       query.publishedAt = {};
-      if (startDate) query.publishedAt.$gte = new Date(startDate);
-      if (endDate) query.publishedAt.$lte = new Date(endDate);
+      if (from) query.publishedAt.$gte = from;
+      if (to) query.publishedAt.$lte = to;
     }
 
     const articles = await Article.find(query)
@@ -433,10 +464,12 @@ app.get('/api/articles/:id', async (req, res) => {
 // Get dashboard stats
 app.get('/api/stats/dashboard', async (req, res) => {
   try {
-    const { days = 7 } = req.query;
-    
+    // Clamp the window: an unparseable value used to produce an Invalid Date
+    // (500), and an unbounded one loaded the entire collection into memory.
+    const safeDays = Math.min(Math.max(parseInt(req.query.days) || 7, 1), 365);
+
     const startDate = new Date();
-    startDate.setDate(startDate.getDate() - parseInt(days));
+    startDate.setDate(startDate.getDate() - safeDays);
     
     // Get recent stats
     const stats = await Stats.find({
@@ -446,8 +479,8 @@ app.get('/api/stats/dashboard', async (req, res) => {
     // Get real-time article counts
     const articles = await Article.find({
       analyzedAt: { $gte: startDate }
-    });
-    
+    }).select('sentiment bias source').lean();
+
     // Calculate aggregated metrics
     const totalArticles = articles.length;
     let avgBiasScore = 0;
@@ -456,10 +489,10 @@ app.get('/api/stats/dashboard', async (req, res) => {
     const sourceMap = {};
     
     articles.forEach(article => {
-      if (article.sentiment?.overall) {
+      if (article.sentiment?.overall in sentimentBreakdown) {
         sentimentBreakdown[article.sentiment.overall]++;
       }
-      if (article.bias?.direction) {
+      if (article.bias?.direction in biasBreakdown) {
         biasBreakdown[article.bias.direction]++;
         avgBiasScore += Math.abs(article.bias.strength || 0);
       }
@@ -578,16 +611,33 @@ app.get('/api/health', (req, res) => {
 
 // CORS rejections land here instead of falling through to Express's default
 // error handler (which would respond 500 with a stack trace).
+// Express identifies error middleware by its 4-argument signature, so `next`
+// must stay even though it's unused.
+// eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
   if (err && err.message && err.message.includes('not allowed by CORS')) {
     return res.status(403).json({ success: false, error: 'Origin not allowed' });
   }
-  next(err);
+  // Malformed/oversized request bodies: answer with JSON, not Express's default
+  // HTML page (which includes a stack trace and file paths outside production).
+  if (err && err.type === 'entity.parse.failed') {
+    return res.status(400).json({ success: false, error: 'Malformed JSON body' });
+  }
+  if (err && err.type === 'entity.too.large') {
+    return res.status(413).json({ success: false, error: 'Request body too large' });
+  }
+  logServerError('Unhandled error', err);
+  res.status(500).json({ success: false, error: 'Internal server error' });
 });
 
 // Start server
 const PORT = process.env.PORT || 3001;
-app.listen(PORT, () => {
-  console.log(`🚀 Server running on port ${PORT}`);
-  console.log(`📊 MongoDB connected: ${mongoose.connection.readyState === 1}`);
-});
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`🚀 Server running on port ${PORT}`);
+    console.log(`📊 MongoDB connected: ${mongoose.connection.readyState === 1}`);
+  });
+}
+
+// Exported so backend/test can drive the real app against an in-memory Mongo.
+module.exports = { app, Article };
