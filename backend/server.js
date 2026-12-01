@@ -616,6 +616,9 @@ app.get('/api/health', (req, res) => {
   });
 });
 
+// Unknown routes: JSON like every other API response, not Express's HTML page.
+app.use((req, res) => res.status(404).json({ success: false, error: 'Not found' }));
+
 // CORS rejections land here instead of falling through to Express's default
 // error handler (which would respond 500 with a stack trace).
 // Express identifies error middleware by its 4-argument signature, so `next`

@@ -106,6 +106,12 @@ test('malformed JSON gets a JSON 400 with no stack trace or file path', async ()
   assert.doesNotMatch(text, /node_modules|\.js:\d+|SyntaxError/);
 });
 
+test('unknown routes get a JSON 404, not Express\'s HTML page', async () => {
+  const res = await fetch(`${base}/does-not-exist`);
+  assert.equal(res.status, 404);
+  assert.match(res.headers.get('content-type'), /application\/json/);
+});
+
 test('query-operator injection on public filters is rejected', async () => {
   await post(article({ source: { name: 'The Guardian' } }));
   await post(article({ source: { name: 'NYT' } }));

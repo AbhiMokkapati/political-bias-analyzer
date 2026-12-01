@@ -59,7 +59,8 @@ const OverallLean = ({ biasBreakdown }) => {
 
 const LoadingSkeleton = () => (
   <div aria-busy="true" aria-live="polite" className="space-y-12">
-    <p className="sr-only">Loading analysis data</p>
+    {/* The backend sleeps when idle (Render free tier); the first load can take up to a minute. */}
+    <p className="text-sm text-ink-soft">Loading the latest analysis. The first visit in a while can take up to a minute while the server wakes up.</p>
     <div className="space-y-4">
       <div className="h-4 w-32 rounded bg-rule motion-safe:animate-pulse" />
       <div className="h-10 w-full max-w-3xl rounded bg-rule motion-safe:animate-pulse" />
@@ -84,7 +85,7 @@ const Dashboard = () => {
 
   // Stats and the article list are separate requests so filtering/paging the
   // list never re-fetches or re-renders the charts.
-  const statsQuery = useApi(`${API_BASE_URL}/stats/dashboard`, { days: dateRange }, reloadToken, 'Failed to fetch data. Make sure the backend is running.');
+  const statsQuery = useApi(`${API_BASE_URL}/stats/dashboard`, { days: dateRange }, reloadToken, 'Could not load the analysis. The server may still be waking up; try again in a minute.');
   const articlesParams = { limit: ARTICLES_PER_PAGE, skip: page * ARTICLES_PER_PAGE };
   if (search) articlesParams.search = search;
   if (biasFilter) articlesParams.biasDirection = biasFilter;
